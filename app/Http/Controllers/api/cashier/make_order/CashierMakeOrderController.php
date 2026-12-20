@@ -65,6 +65,9 @@ use App\Models\DiscountEmail;
 use App\Models\GroupProduct;
 use App\Models\TaxModule; 
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Database\QueryException;
 
 use App\trait\image;
 use App\trait\PlaceOrder;
@@ -724,7 +727,18 @@ class CashierMakeOrderController extends Controller
         ->first()?->setting ?? 'en';
         $reaturant_name = $this->company_info
         ->first()?->name; 
-        if($this->is_repeated_order($request)){
+        $lock = null;
+        if (!$request->repeated && !empty($request->client_order_token)) {
+            $lock = Cache::lock('order_token_' . $request->client_order_token, 10);
+            if (!$lock->get()) {
+                return response()->json([
+                    "errors" => "order is repeated"
+                ], 400);
+            }
+        }
+
+        try {
+        if ($this->is_repeated_order($request)) {
             return response()->json([
                 "errors" => "order is repeated"
             ], 400);
@@ -815,57 +829,76 @@ class CashierMakeOrderController extends Controller
             }
         } 
         $kitchen_items = [];
-        if($request->order_pending){
-            $order = $this->take_away_make_order($request);
-            if(isset($order["errors"])){
+        DB::beginTransaction();
+        try {
+            if($request->order_pending){
+                $order = $this->take_away_make_order($request);
+                if(isset($order["errors"])){
+                    DB::rollBack();
+                    return response()->json([
+                        "errors" => $order["errors"]
+                    ]);
+                }
+                if($request->prepare_order){
+                    $kitchen_items = $this->preparing_takeaway($request, $order['order']->id);
+                    $order['order']->take_away_status = "preparing";
+                    $kitchen_items = $kitchen_items['kitchen_items'];
+                }
+            }
+            else{
+                $order = $this->take_away_make_order($request);
+                if(isset($order["errors"])){
+                    DB::rollBack();
+                    return response()->json([
+                        "errors" => $order["errors"]
+                    ]);
+                }
+                if($request->prepare_order){
+                    $kitchen_items = $this->preparing_takeaway($request, $order['order']->id);
+                    $order['order']->take_away_status = "pick_up";
+                    $kitchen_items = $kitchen_items['kitchen_items'];
+                }
+                if($request->due){
+                    $user_due = $this->user_due
+                    ->create([
+                        "user_id" => $request->user_id,
+                        "order_id" => $order["order"]->id,
+                        "cashier_id" => $request->user()->id,
+                        "amount" => $request->amount,
+                    ]); 
+                    $user = $this->user
+                    ->where("id", $request->user_id)
+                    ->first();
+                    $user->update([
+                        "due" => $user->due + $request->amount
+                    ]);
+                }
+            }
+            // Pull Recipe
+            $order_details = $order["order"]->order_details;
+            $products = $this->formatOrderDetailsForRecipePull($order_details, $request->bundles);
+            $errors = $this->pull_recipe($products, $request->user()->branch_id); 
+            if(!$errors['success']){
+                DB::rollBack();
                 return response()->json([
-                    "errors" => $order["errors"]
-                ]);
-            }
-            if($request->prepare_order){
-                $kitchen_items = $this->preparing_takeaway($request, $order['order']->id);
-                $order['order']->take_away_status = "preparing";
-                $kitchen_items = $kitchen_items['kitchen_items'];
-            }
-        }
-        else{
-            $order = $this->take_away_make_order($request);
-            if(isset($order["errors"])){
+                    "errors" => $errors['msg']
+                ], 400);
+            } 
+            $order['order']['order_number'] = $this->order_num_today($order['order']->id); 
+            $order['order']->save();
+            DB::commit();
+        } catch (QueryException $e) {
+            DB::rollBack();
+            if ($e->getCode() === '23000' || ($e->errorInfo[1] ?? null) === 1062) {
                 return response()->json([
-                    "errors" => $order["errors"]
-                ]);
+                    "errors" => "order is repeated"
+                ], 400);
             }
-            if($request->prepare_order){
-                $kitchen_items = $this->preparing_takeaway($request, $order['order']->id);
-                $order['order']->take_away_status = "pick_up";
-                $kitchen_items = $kitchen_items['kitchen_items'];
-            }
-            if($request->due){
-                $user_due = $this->user_due
-                ->create([
-                    "user_id" => $request->user_id,
-                    "order_id" => $order["order"]->id,
-                    "cashier_id" => $request->user()->id,
-                    "amount" => $request->amount,
-                ]); 
-                $user = $this->user
-                ->where("id", $request->user_id)
-                ->first();
-                $user->update([
-                    "due" => $user->due + $request->amount
-                ]);
-            }
+            throw $e;
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            throw $e;
         }
-      // Pull Recipe
-        $order_details = $order["order"]->order_details;
-        $products = $this->formatOrderDetailsForRecipePull($order_details, $request->bundles);
-        $errors = $this->pull_recipe($products, $request->user()->branch_id); 
-        if(!$errors['success']){
-            return response()->json([
-                "errors" => $errors['msg']
-            ], 400);
-        } 
-        $order['order']['order_number'] = $this->order_num_today($order['order']->id); 
         $type = "تيك اواى";
         $caheir_name = $request->user()->user_name;
         $address = Branch::where("id", $request->user()->branch_id)
@@ -875,7 +908,6 @@ class CashierMakeOrderController extends Controller
         // _________________________________
 
         $customer = $order['order']?->user;
-        $order['order']->save();
         if($request->order_pending){
             return response()->json([
                 "success" => $this->checkout_data($request),
@@ -927,6 +959,9 @@ class CashierMakeOrderController extends Controller
             "print_type" => $request->user()?->cashier?->print_type ?? null,
             "due_module" => $request->due_module ?? 0,
         ]);
+        } finally {
+            $lock?->release();
+        }
     }
 
     public function dine_in_order(DineinItemRequest $request){
