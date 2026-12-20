@@ -992,15 +992,23 @@ class CashierMakeOrderController extends Controller
             'cashier_man_id' =>$request->user()->id,
             'shift' => $request->user()->shift_number,
         ]);
-        $order = $this->make_order_cart($request);
-        if (isset($order['errors']) && !empty($order['errors'])) {
-            return response()->json($order, 400);
+        DB::beginTransaction();
+        try {
+            $order = $this->make_order_cart($request);
+            if (isset($order['errors']) && !empty($order['errors'])) {
+                DB::rollBack();
+                return response()->json($order, 400);
+            }
+            $this->cafe_table
+            ->where('id', $request->table_id)
+            ->update([
+                'current_status' => 'not_available_with_order'
+            ]);
+            DB::commit();
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            throw $e;
         }
-        $this->cafe_table
-        ->where('id', $request->table_id)
-        ->update([
-            'current_status' => 'not_available_with_order'
-        ]);
         $order_data = $this->order_format($order['payment'], 0);
 
   
@@ -1072,24 +1080,34 @@ class CashierMakeOrderController extends Controller
             'cashier_man_id' =>$request->user()->id,
             'shift' => $request->user()->shift_number,
         ]);
-        $order_cart = OrderCart::where("id", $request->cart_id)
-        ->where("prepration_status", "watting")
-        ->first();
-        if(!$order_cart){
-            return response()->json([
-                "errors" => "status must be waiting"
-            ], 400);
+        DB::beginTransaction();
+        try {
+            $order_cart = OrderCart::where("id", $request->cart_id)
+            ->where("prepration_status", "watting")
+            ->lockForUpdate()
+            ->first();
+            if(!$order_cart){
+                DB::rollBack();
+                return response()->json([
+                    "errors" => "status must be waiting"
+                ], 400);
+            }
+            $order_cart->delete();
+            $order = $this->make_order_cart($request);
+            if (isset($order['errors']) && !empty($order['errors'])) {
+                DB::rollBack();
+                return response()->json($order, 400);
+            }
+            $this->cafe_table
+            ->where('id', $request->table_id)
+            ->update([
+                'current_status' => 'not_available_with_order'
+            ]);
+            DB::commit();
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            throw $e;
         }
-        $order_cart->delete();
-        $order = $this->make_order_cart($request);
-        if (isset($order['errors']) && !empty($order['errors'])) {
-            return response()->json($order, 400);
-        }
-        $this->cafe_table
-        ->where('id', $request->table_id)
-        ->update([
-            'current_status' => 'not_available_with_order'
-        ]);
         $order_data = $this->order_format($order['payment'], 0);
 
   
@@ -1356,6 +1374,21 @@ class CashierMakeOrderController extends Controller
                 "errors" => "You do not have this premission"
             ], 400);
         }
+        $lock = null;
+        if (!$request->repeated && !empty($request->client_order_token)) {
+            $lock = Cache::lock('order_token_' . $request->client_order_token, 10);
+            if (!$lock->get()) {
+                return response()->json([
+                    "errors" => "order is repeated"
+                ], 400);
+            }
+        }
+        try {
+        if ($this->is_repeated_order($request)) {
+            return response()->json([
+                "errors" => "order is repeated"
+            ], 400);
+        }
         if(!empty($request?->service_fees_id)){
             $service_fees = ServiceFees::
             where("id", $request?->service_fees_id)
@@ -1415,7 +1448,6 @@ class CashierMakeOrderController extends Controller
                     "errors" => "user is exceed the alloed limit"
                 ], 400); 
             }
-            $user->increment('due', $due);
         }
         $errors = $this->finantion_validation($request);
         if(isset($errors['errors'])){
@@ -1478,37 +1510,66 @@ class CashierMakeOrderController extends Controller
             $product[$key]['product_id'] = $item->id;
         } 
         
-        $order = $this->dine_in_make_order($request);
-        if (isset($order['errors']) && !empty($order['errors'])) {
-            return response()->json($order, 400);
-        } 
-        $order['payment']['cart'] = $order['payment']['order_details'];
-        $order_items = $this->order_format(($order['payment']), 0);
-        // Pull Recipe
-        $order_details = $order['payment']['order_details'];
-        $products = $this->formatOrderDetailsForRecipePull($order_details, $request->bundles);
-        $errors = $this->pull_recipe($products, $request->user()->branch_id); 
-        if(!$errors['success']){
-            return response()->json([
-                "errors" => $errors['msg']
-            ], 400);
-        } 
-        // _________________________________
-        $this->cafe_table
-        ->whereIn('id', $tables_ids)
-        ->update([
-            'current_status' => 'not_available_but_checkout'
-        ]);
-        $f_cashier_name = $this->order_cart
-        ->whereIn('table_id', $tables_ids)
-        ->orderBy("created_at")
-        ->first()?->cashier_man?->user_name;
-        $order_cart = $this->order_cart
-        ->whereIn('table_id', $tables_ids)
-        ->delete();
-        $this->checkout_request_query
-        ->where("table_id", $request->table_id)
-        ->delete();
+        DB::beginTransaction();
+        try {
+            $order = $this->dine_in_make_order($request);
+            if (isset($order['errors']) && !empty($order['errors'])) {
+                DB::rollBack();
+                return response()->json($order, 400);
+            } 
+            $order['payment']['cart'] = $order['payment']['order_details'];
+            $order_items = $this->order_format(($order['payment']), 0);
+            // Pull Recipe
+            $order_details = $order['payment']['order_details'];
+            $products = $this->formatOrderDetailsForRecipePull($order_details, $request->bundles);
+            $errors = $this->pull_recipe($products, $request->user()->branch_id); 
+            if(!$errors['success']){
+                DB::rollBack();
+                return response()->json([
+                    "errors" => $errors['msg']
+                ], 400);
+            }
+            if($request->due){
+                $this->user->where("id", $request->user_id)->increment('due', $request->amount);
+            }
+            // _________________________________
+            $this->cafe_table
+            ->whereIn('id', $tables_ids)
+            ->update([
+                'current_status' => 'not_available_but_checkout'
+            ]);
+            $f_cashier_name = $this->order_cart
+            ->whereIn('table_id', $tables_ids)
+            ->orderBy("created_at")
+            ->first()?->cashier_man?->user_name;
+            $order_cart = $this->order_cart
+            ->whereIn('table_id', $tables_ids)
+            ->delete();
+            $this->checkout_request_query
+            ->where("table_id", $request->table_id)
+            ->delete();
+            if(!$request->order_pending){
+                TablePeople::
+                where("table_id", $request->table_id)
+                ->where("is_active", 1) 
+                ->update([
+                    "is_active" => false,
+                    "shift_number" => $request->user()->shift_number
+                ]);
+            }
+            DB::commit();
+        } catch (QueryException $e) {
+            DB::rollBack();
+            if ($e->getCode() === '23000' || ($e->errorInfo[1] ?? null) === 1062) {
+                return response()->json([
+                    "errors" => "order is repeated"
+                ], 400);
+            }
+            throw $e;
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            throw $e;
+        }
  
         if($request->order_pending){
             return response()->json([
@@ -1529,13 +1590,6 @@ class CashierMakeOrderController extends Controller
         $reaturant_name = $this->company_info
         ->first()?->name; 
 
-        TablePeople::
-        where("table_id", $request->table_id)
-        ->where("is_active", 1) 
-        ->update([
-            "is_active" => false,
-            "shift_number" => $request->user()->shift_number
-        ]);
         $customer = $order['payment']?->user;
         
         return response()->json([
@@ -1560,6 +1614,9 @@ class CashierMakeOrderController extends Controller
             "print_type" => $request->user()?->cashier?->print_type ?? null,
             "due_module" => $request->due_module ?? 0,
         ]);
+        } finally {
+            $lock?->release();
+        }
     }
 
     public function dine_in_split_payment(DineinSplitRequest $request){
@@ -1604,6 +1661,21 @@ class CashierMakeOrderController extends Controller
                 "errors" => "You do not have this premission"
             ], 400);
         }
+        $lock = null;
+        if (!$request->repeated && !empty($request->client_order_token)) {
+            $lock = Cache::lock('order_token_' . $request->client_order_token, 10);
+            if (!$lock->get()) {
+                return response()->json([
+                    "errors" => "order is repeated"
+                ], 400);
+            }
+        }
+        try {
+        if ($this->is_repeated_order($request)) {
+            return response()->json([
+                "errors" => "order is repeated"
+            ], 400);
+        }
         $request->merge([
             'branch_id' => $request->user()->branch_id, 
             'order_type' => 'dine_in',
@@ -1640,7 +1712,6 @@ class CashierMakeOrderController extends Controller
                     "errors" => "user is exceed the alloed limit"
                 ], 400); 
             }
-            $user->increment('due', $due);
         }
         if($request->dicount_id || $request->free_discount){
             if(!$request->user()->discount_perimission && $request->dicount_id){
@@ -1666,30 +1737,50 @@ class CashierMakeOrderController extends Controller
         $request->merge([  
             'captain_id' => $tables_item->captain_id,  
         ]);  
-        $order = $this->dine_in_make_order($request);
-        if (isset($order['errors']) && !empty($order['errors'])) {
-            return response()->json($order, 400);
-        } 
-        $order_number = $this->order_num_today($order['payment']['id']);
-        $order_id = $order_number;
-        $order['payment']['cart'] = $order['payment']['order_details'];
-        // $order = $this->order_format(($order['payment']), 0);
-      // Pull Recipe
-        $order_details = $order['payment']['order_details'];
-        $products = $this->formatOrderDetailsForRecipePull($order_details, $request->bundles);
-        $errors = $this->pull_recipe($products, $request->user()->branch_id); 
-        if(!$errors['success']){
-            return response()->json([
-                "errors" => $errors['msg']
-            ], 400);
-        } 
-        // _________________________________
-        $order_cart = $this->order_cart
-        ->whereIn('id', $request->cart_id)
-        ->delete();
-        $this->checkout_request_query
-        ->where("table_id", $request->table_id)
-        ->delete();
+        DB::beginTransaction();
+        try {
+            $order = $this->dine_in_make_order($request);
+            if (isset($order['errors']) && !empty($order['errors'])) {
+                DB::rollBack();
+                return response()->json($order, 400);
+            } 
+            $order_number = $this->order_num_today($order['payment']['id']);
+            $order_id = $order_number;
+            $order['payment']['cart'] = $order['payment']['order_details'];
+            // $order = $this->order_format(($order['payment']), 0);
+            // Pull Recipe
+            $order_details = $order['payment']['order_details'];
+            $products = $this->formatOrderDetailsForRecipePull($order_details, $request->bundles);
+            $errors = $this->pull_recipe($products, $request->user()->branch_id); 
+            if(!$errors['success']){
+                DB::rollBack();
+                return response()->json([
+                    "errors" => $errors['msg']
+                ], 400);
+            }
+            if($request->due){
+                $this->user->where("id", $request->user_id)->increment('due', $request->amount);
+            }
+            // _________________________________
+            $order_cart = $this->order_cart
+            ->whereIn('id', $request->cart_id)
+            ->delete();
+            $this->checkout_request_query
+            ->where("table_id", $request->table_id)
+            ->delete();
+            DB::commit();
+        } catch (QueryException $e) {
+            DB::rollBack();
+            if ($e->getCode() === '23000' || ($e->errorInfo[1] ?? null) === 1062) {
+                return response()->json([
+                    "errors" => "order is repeated"
+                ], 400);
+            }
+            throw $e;
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            throw $e;
+        }
 
  
         if($request->order_pending){
@@ -1731,6 +1822,9 @@ class CashierMakeOrderController extends Controller
             "print_type" => $request->user()?->cashier?->print_type ?? null,
             "due_module" => $request->due_module ?? 0,
         ]);
+        } finally {
+            $lock?->release();
+        }
     } 
 
     public function tables_status(Request $request, $id){
