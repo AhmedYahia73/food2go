@@ -68,7 +68,6 @@ class OrderController extends Controller
         $locale = $request->locale ?? "en";
         $order = $this->orders
         ->where("id", $id)
-        ->orWhere("order_number", $id)
         ->with("service_fees_item", "financials", 
         "order_address", "user", "casheir")
         ->first();
