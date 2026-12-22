@@ -84,7 +84,7 @@ class OrderController extends Controller
         $service_fees_title = $order?->service_fees_item
         ?->title ?? null;
         $order_note = $order->notes;
-        $order_number = $order->order_number ?? $this->order_num_today($order->id);
+        $order_number = $order->id ?? $this->order_num_today($order->id);
         $order_id = $order->order_number ?? $this->order_num_today($order->id);
         $financials = $order->financials;
         $address = $order->order_address;
