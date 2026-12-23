@@ -8,6 +8,7 @@ use App\Models\CashierGap;
 use App\Models\CashierMan;
 use App\Models\CashierShift;
 use App\Models\Order;
+use App\Services\ReportDateRangeService;
 use App\Services\ShiftService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -153,8 +154,9 @@ class CashierGapController extends Controller
         $shift = $shiftRecord;
         $shiftNumber = $shift?->shift ?? $rawShift;
 
+        $gapDate = $gap->created_at ? $gap->created_at->format('Y-m-d') : ($request->date ?? date('Y-m-d'));
+
         if (!$shiftNumber) {
-            $gapDate = $gap->created_at ? $gap->created_at->format('Y-m-d') : ($request->date ?? date('Y-m-d'));
             $shiftNumber = Order::where('cashier_man_id', $cashierManId)
                 ->whereNotNull('shift')
                 ->whereDate('created_at', $gapDate)
@@ -166,16 +168,23 @@ class CashierGapController extends Controller
             }
         }
 
-        // Safety: never match shift IS NULL
-        $safeShiftNumber = $shiftNumber ? (int) $shiftNumber : -999999;
+        // For legacy gaps recorded with shift = NULL (before shift enforcement),
+        // scope strictly to that gap's business day so it shows that day's real orders without leaking other days.
+        $resolvedShiftNumber = $shiftNumber ? (int) $shiftNumber : null;
+        $legacyDateRange = null;
+        if ($resolvedShiftNumber === null) {
+            $legacyDateRange = app(ReportDateRangeService::class)->resolveDateRange($gapDate, $gapDate);
+        }
+
         $branchId = $gap?->cashier_man?->branch_id;
 
         $summary = $this->shiftService->calculateShiftSummary(
             $cashierManId,
             $branchId,
-            $safeShiftNumber,
+            $resolvedShiftNumber,
             $shift,
-            $cashierAmount
+            $cashierAmount,
+            $legacyDateRange
         );
 
         return response()->json([

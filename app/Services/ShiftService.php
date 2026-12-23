@@ -10,6 +10,7 @@ use App\Models\FinantiolAcounting;
 use App\Models\Order;
 use App\Models\OrderFinancial;
 use App\Models\TablePeople;
+use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 
 class ShiftService
@@ -91,12 +92,14 @@ class ShiftService
     }
 
     /**
-     * Base query for paid/collected valid orders belonging to a specific cashier_man and shift.
+     * Base query for paid/collected valid orders belonging to a specific cashier_man and shift
+     * (or legacy shift IS NULL strictly scoped to a single business-day date range).
+     *
+     * @param array{0: Carbon, 1: Carbon}|null $legacyDateRange
      */
-    public function paidOrdersQuery(int $cashierManId, int $shiftNumber): Builder
+    public function paidOrdersQuery(int $cashierManId, ?int $shiftNumber, ?array $legacyDateRange = null): Builder
     {
-        return Order::where('cashier_man_id', $cashierManId)
-            ->where('shift', $shiftNumber)
+        $query = Order::where('cashier_man_id', $cashierManId)
             ->where('is_void', 0)
             ->where('due', 0)
             ->where('due_module', 0)
@@ -117,20 +120,44 @@ class ShiftService
                     });
             })
             ->whereIn('order_status', ReportDateRangeService::VALID_ORDER_STATUSES);
+
+        return $this->applyShiftScope($query, $shiftNumber, $legacyDateRange);
     }
 
     /**
      * Base query for valid (non-void, non-canceled) orders of a cashier_man and shift.
+     *
+     * @param array{0: Carbon, 1: Carbon}|null $legacyDateRange
      */
-    public function validOrdersQuery(int $cashierManId, int $shiftNumber): Builder
+    public function validOrdersQuery(int $cashierManId, ?int $shiftNumber, ?array $legacyDateRange = null): Builder
     {
-        return Order::where('cashier_man_id', $cashierManId)
-            ->where('shift', $shiftNumber)
+        $query = Order::where('cashier_man_id', $cashierManId)
             ->where('is_void', 0)
             ->where(function ($q) {
                 $q->where('status', 1)->orWhereNull('status');
             })
             ->whereIn('order_status', ReportDateRangeService::VALID_ORDER_STATUSES);
+
+        return $this->applyShiftScope($query, $shiftNumber, $legacyDateRange);
+    }
+
+    /**
+     * Scope an Order query to either a concrete shift number or a date-bounded legacy NULL shift.
+     *
+     * @param array{0: Carbon, 1: Carbon}|null $legacyDateRange
+     */
+    private function applyShiftScope(Builder $query, ?int $shiftNumber, ?array $legacyDateRange = null): Builder
+    {
+        if ($shiftNumber !== null) {
+            return $query->where('shift', $shiftNumber);
+        }
+
+        if ($legacyDateRange !== null) {
+            return $query->whereNull('shift')
+                ->whereBetween('created_at', [$legacyDateRange[0], $legacyDateRange[1]]);
+        }
+
+        return $query->where('shift', -999999);
     }
 
     /**
@@ -151,15 +178,18 @@ class ShiftService
 
     /**
      * Compute complete, consistent end-of-shift financial metrics.
+     *
+     * @param array{0: Carbon, 1: Carbon}|null $legacyDateRange
      */
     public function calculateShiftSummary(
         int $cashierManId,
         ?int $branchId,
-        int $shiftNumber,
+        ?int $shiftNumber,
         ?CashierShift $shift,
-        float $cashierAmount = 0
+        float $cashierAmount = 0,
+        ?array $legacyDateRange = null
     ): array {
-        $paidBase = $this->paidOrdersQuery($cashierManId, $shiftNumber);
+        $paidBase = $this->paidOrdersQuery($cashierManId, $shiftNumber, $legacyDateRange);
         $totalOrders = (float) (clone $paidBase)->sum('amount');
         $totalDiscount = (float) (clone $paidBase)->sum('total_discount');
         $totalTax = (float) (clone $paidBase)->sum('total_tax');
@@ -168,8 +198,8 @@ class ShiftService
         $principlePrice = $totalOrders + $totalDiscount - $totalTax;
         $priceAfterDiscount = $totalOrders - $totalTax;
 
-        $startTime = $shift?->start_time ?? now();
-        $endTime = $shift?->end_time ?? now();
+        $startTime = $shift?->start_time ?? ($legacyDateRange[0] ?? now());
+        $endTime = $shift?->end_time ?? ($legacyDateRange[1] ?? now());
         $startAmount = (float) ($shift?->amount ?? 0);
 
         $expensesQuery = Expense::where('created_at', '>=', $startTime)
@@ -203,7 +233,7 @@ class ShiftService
         $gap = $netCashDrawer2 - $cashierAmount;
 
         // Counts and amounts by order_type
-        $validBase = $this->validOrdersQuery($cashierManId, $shiftNumber);
+        $validBase = $this->validOrdersQuery($cashierManId, $shiftNumber, $legacyDateRange);
         $ordersCount = [
             'dine_in_orders_count' => (clone $validBase)->where('order_type', 'dine_in')->count(),
             'take_away_orders_count' => (clone $validBase)->where('order_type', 'take_away')->count(),
@@ -216,9 +246,11 @@ class ShiftService
         ];
 
         $orderCount = (clone $validBase)->count();
-        $voidBase = Order::where('cashier_man_id', $cashierManId)
-            ->where('shift', $shiftNumber)
-            ->where('is_void', 1);
+        $voidBase = $this->applyShiftScope(
+            Order::where('cashier_man_id', $cashierManId)->where('is_void', 1),
+            $shiftNumber,
+            $legacyDateRange
+        );
         if ($branchId) {
             $voidBase->where('branch_id', $branchId);
         }
@@ -300,12 +332,15 @@ class ShiftService
             ]);
 
         // Online orders for this shift (valid non-void only)
-        $onlinePaidRows = Order::selectRaw('payment_method_id, SUM(amount) AS amount')
-            ->where('pos', 0)
-            ->where('is_void', 0)
-            ->whereIn('order_status', ReportDateRangeService::VALID_ORDER_STATUSES)
-            ->where('cashier_man_id', $cashierManId)
-            ->where('shift', $shiftNumber)
+        $onlinePaidRows = $this->applyShiftScope(
+            Order::selectRaw('payment_method_id, SUM(amount) AS amount')
+                ->where('pos', 0)
+                ->where('is_void', 0)
+                ->whereIn('order_status', ReportDateRangeService::VALID_ORDER_STATUSES)
+                ->where('cashier_man_id', $cashierManId),
+            $shiftNumber,
+            $legacyDateRange
+        )
             ->where(function ($q) {
                 $q->where(function ($sub) {
                     $sub->where('payment_method_id', '!=', 2)
@@ -325,12 +360,15 @@ class ShiftService
             ->values()
             ->all();
 
-        $onlineUnpaidRows = Order::selectRaw('payment_method_id, SUM(amount) AS amount')
-            ->where('pos', 0)
-            ->where('is_void', 0)
-            ->whereIn('order_status', ReportDateRangeService::VALID_ORDER_STATUSES)
-            ->where('cashier_man_id', $cashierManId)
-            ->where('shift', $shiftNumber)
+        $onlineUnpaidRows = $this->applyShiftScope(
+            Order::selectRaw('payment_method_id, SUM(amount) AS amount')
+                ->where('pos', 0)
+                ->where('is_void', 0)
+                ->whereIn('order_status', ReportDateRangeService::VALID_ORDER_STATUSES)
+                ->where('cashier_man_id', $cashierManId),
+            $shiftNumber,
+            $legacyDateRange
+        )
             ->where('payment_method_id', 2)
             ->whereDoesntHave('financial_accountigs')
             ->where(function ($q) {
@@ -347,9 +385,9 @@ class ShiftService
             ->values()
             ->all();
 
-        $people = (int) (TablePeople::where('is_active', 0)
-            ->where('shift_number', $shiftNumber)
-            ->sum('count') ?? 0);
+        $people = $shiftNumber !== null
+            ? (int) (TablePeople::where('is_active', 0)->where('shift_number', $shiftNumber)->sum('count') ?? 0)
+            : 0;
 
         return [
             'principle_price' => $principlePrice,
