@@ -27,7 +27,10 @@ use App\Models\OrderDetail;
 use App\Models\CompanyInfo; 
 use App\Models\CafeTable; 
 use App\Models\CafeLocation;
-use App\Models\Setting;  
+use App\Models\Setting;
+use App\Models\PurchaseProductItem;
+use App\Services\OrderReportService;
+use App\Services\ReportDateRangeService;
 
 use App\trait\OrderFormat; 
 
@@ -1187,48 +1190,48 @@ class ReportController extends Controller
 
         $start = Carbon::parse('1111-01-01');
         $end = now();
+        $validStatuses = ReportDateRangeService::VALID_ORDER_STATUSES;
         // Order
         $order_count = Order::
-        select("id") ;
-    
-        $void_order_count = Order:: 
-        whereBetween("created_at", [$start, $end]) 
-        ->where("is_void", 1);
-        $void_order_sum = Order:: 
-        whereBetween("created_at", [$start, $end]) 
-        ->where("is_void", 1);
+        select("id")
+        ->where("is_void", 0)
+        ->whereIn("order_status", $validStatuses);
+
+        $void_order_count = Order::
+        where("is_void", 1);
+        $void_order_sum = Order::
+        where("is_void", 1);
         $take_away_orders = Order::
-        select("id") 
-        ->where("order_type", "take_away") 
-        ->where("is_void", 0)  
-        ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-         ;
+        select("id")
+        ->where("order_type", "take_away")
+        ->where("is_void", 0)
+        ->whereIn("order_status", $validStatuses);
         $delivery_orders = Order::
-        select("id") 
-        ->where("order_type", "delivery") 
-        ->where("is_void", 0)  
+        select("id")
+        ->where("order_type", "delivery")
+        ->where("is_void", 0)
         ->where("due_from_delivery", 0)
-        ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-         ;
+        ->whereIn("order_status", $validStatuses);
         $out_delivery_orders = Order::
-        select("id") 
-        ->where("order_type", "delivery") 
-        ->where("is_void", 0)  
+        select("id")
+        ->where("order_type", "delivery")
+        ->where("is_void", 0)
         ->where("due_from_delivery", 1)
-        ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-         ;
+        ->whereIn("order_status", $validStatuses);
         $dine_in_orders = Order::
-        select("id") 
-        ->where("order_type", "dine_in") 
-        ->where("is_void", 0)  
-        ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-         ;
-         
-                
-        $due_module = Order:: 
-        where("due_module", ">", 0);
-        $due_user = Order:: 
-        where("due", 1);
+        select("id")
+        ->where("order_type", "dine_in")
+        ->where("is_void", 0)
+        ->whereIn("order_status", $validStatuses);
+
+        $due_module = Order::
+        where("is_void", 0)
+        ->whereIn("order_status", $validStatuses)
+        ->where("due_module", ">", 0);
+        $due_user = Order::
+        where("is_void", 0)
+        ->whereIn("order_status", $validStatuses)
+        ->where("due", 1);
              
         $expenses = $this->expenses
         ->with("financial_account");
@@ -1241,7 +1244,7 @@ class ReportController extends Controller
         ->selectRaw("payment_method_id, SUM(amount) AS amount")
         ->where("pos", 0)  
         ->where("is_void", 0)  
-        ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
+        ->whereIn("order_status", $validStatuses)
         ->where(function($query){
             $query->where("payment_method_id", "!=", 2)
             ->where(function($q){
@@ -1257,8 +1260,9 @@ class ReportController extends Controller
         ->selectRaw("payment_method_id, SUM(amount) AS amount")
         ->where("pos", 0)  
         ->where("is_void", 0)  
-        ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
+        ->whereIn("order_status", $validStatuses)
         ->where("payment_method_id", 2)
+        ->whereDoesntHave("financial_accountigs")
         ->where(function($q){
             $q->where("status", 1)
             ->orWhereNull("status");
@@ -1268,42 +1272,7 @@ class ReportController extends Controller
         ->groupBy("order_type");
 
         if($request->from || $request->to){
-            
-            $time_sittings = TimeSittings::
-            get();
- 
-            $items = [];
-            $count = 0;
-            $to = isset($time_sittings[0]) ? $time_sittings[0] : 0; 
-            $from = isset($time_sittings[0]) ? $time_sittings[0] : 0;
-            foreach ($time_sittings as $item) {
-                $items[$item->branch_id][] = $item;
-            }
-            foreach ($items as $item) {
-                if(count($item) > $count || (count($item) == $count && $item[count($item) - 1]->from > $to->from) ){
-                    $count = count($item);
-                    $to = $item[$count - 1];
-                } 
-                if($from->from > $item[0]->from){
-                    $from = $item[0];
-                }
-            }
-            if ($time_sittings->count() > 0) {
-                $from = $from->from;
-                $end = ($request->to ?? date("Y-m-d")) . ' ' . $to->from;
-                $hours = $to->hours;
-                $minutes = $to->minutes;
-                $from = ($request->from ?? "1990-01-01") . ' ' . $from; 
-                $start = Carbon::parse($from);
-                $end = Carbon::parse($end);
-                $end = Carbon::parse($end)->addHours($hours)->addMinutes($minutes); 
-                if ($start >= $end) {
-                    $end = $end->addDay();
-                }
-            } else {
-                $start = Carbon::parse(($request->from ?? '1990-01-01') . ' 00:00:00');
-                $end = Carbon::parse(($request->to ?? date('Y-m-d')) . ' 23:59:59');
-            } 
+            [$start, $end] = app(ReportDateRangeService::class)->resolveDateRange($request->from, $request->to);
   
             $due_module = $due_module
             ->where("created_at", ">=", $start)
@@ -1760,6 +1729,8 @@ class ReportController extends Controller
         $void_order_sum = $void_order_sum 
         ->sum("amount");
  
+        $gross_orders_amount = $total_amount + $expenses_total;
+
         return response()->json([ 
             "due_module" => $due_module,
             "due_user" => $due_user,
@@ -1774,8 +1745,8 @@ class ReportController extends Controller
             'void_order_count' => $void_order_count,
             'void_order_sum' => $void_order_sum, 
             'total_discount' => $total_discount, 
-            "principle_price" => $total_amount + $total_discount - $total_tax,
-            "price_after_discount" => $total_amount - $total_tax,
+            "principle_price" => $gross_orders_amount + $total_discount - $total_tax,
+            "price_after_discount" => $gross_orders_amount - $total_tax,
             'start' => $start->format("Y-m-d H:i"), 
             'end' => $end->format("Y-m-d H:i"), 
         ]);

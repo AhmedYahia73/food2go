@@ -20,7 +20,8 @@ use App\Models\CashierBalance;
 use App\Models\GroupProduct;
 use App\Models\Setting;
 use App\Models\CashierGap;
-use App\Models\Expense; 
+use App\Models\Expense;
+use App\Services\ShiftService;
 
 class CashierReportsController extends Controller
 {
@@ -760,884 +761,237 @@ class CashierReportsController extends Controller
     }
 
     public function financial_report(Request $request){
-        // 
         $validator = Validator::make($request->all(), [
-            'password' => ['required'], 
+            'password' => ['required'],
         ]);
-        if ($validator->fails()) { // if Validate Make Error Return Message Error
+        if ($validator->fails()) {
             return response()->json([
                 'errors' => $validator->errors(),
-            ],400);
+            ], 400);
         }
-         
-        $gap = 0;
 
-        $people = TablePeople::
-        where("is_active", 0)
-        ->where("shift_number", $request->user()->shift_number)
-        ->sum("count") ?? 0;
-        $dine_in_orders_count = Order::
-        where('cashier_man_id', $request->user()->id)
-        ->where('shift', $request->user()->shift_number)
-        ->where("order_type", "dine_in")
-        ->where("is_void", 0)  
-        ->where(function($query) {
-            $query->where('status', 1)
-            ->orWhereNull('status');
-        })  
-        ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-        ->count();
-        $take_away_orders_count = Order::
-        where('cashier_man_id', $request->user()->id)
-        ->where('shift', $request->user()->shift_number)
-        ->where("order_type", "take_away")
-        ->where("is_void", 0)  
-        ->where(function($query) {
-            $query->where('status', 1)
-            ->orWhereNull('status');
-        })  
-        ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-        ->count();
-        $delivery_orders_count = Order::
-        where('cashier_man_id', $request->user()->id)
-        ->where('shift', $request->user()->shift_number)
-        ->where("order_type", "delivery")
-        ->where("is_void", 0)  
-        ->where(function($query) {
-            $query->where('status', 1)
-            ->orWhereNull('status');
-        })  
-        ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-        ->count();
-        $orders_count = [
-            "dine_in_orders_count" => $dine_in_orders_count,
-            "take_away_orders_count" => $take_away_orders_count,
-            "delivery_orders_count" => $delivery_orders_count,
-        ];
-
-        $dine_in_amount = Order::
-        where('cashier_man_id', $request->user()->id)
-        ->where('shift', $request->user()->shift_number)
-        ->where("order_type", "dine_in")
-        ->where("is_void", 0)  
-        ->where(function($query) {
-            $query->where('status', 1)
-            ->orWhereNull('status');
-        })  
-        ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-        ->sum("amount");
-        $take_away_amount = Order::
-        where('cashier_man_id', $request->user()->id)
-        ->where('shift', $request->user()->shift_number)
-        ->where("order_type", "take_away")
-        ->where("is_void", 0)  
-        ->where(function($query) {
-            $query->where('status', 1)
-            ->orWhereNull('status');
-        })  
-        ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-        ->sum("amount");
-        $delivery_amount = Order::
-        where('cashier_man_id', $request->user()->id)
-        ->where('shift', $request->user()->shift_number)
-        ->where("order_type", "delivery")
-        ->where("is_void", 0)  
-        ->where(function($query) {
-            $query->where('status', 1)
-            ->orWhereNull('status');
-        })  
-        ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-        ->sum("amount");
-        $orders_amount = [
-            "dine_in_amount" => $dine_in_amount,
-            "take_away_amount" => $take_away_amount,
-            "delivery_amount" => $delivery_amount,
-        ];
-
-        $total_orders = Order::
-        select("id")
-        ->where('cashier_man_id', $request->user()->id)
-        ->where('shift', $request->user()->shift_number)
-        ->where("is_void", 0) 
-        ->where("due", 0)
-        ->where("due_module", 0)
-        ->where(function($query) {
-            $query->where('status', 1)
-            ->orWhereNull('status');
-        }) 
-        ->where(function($query) {
-            $query->where('due_from_delivery', 0)
-            ->where('order_type', "delivery")
-            ->orwhere('due_from_delivery', 1)
-            ->where('order_type', "!=", "delivery");
-        }) 
-        ->where(function($query){
-            $query->where('pos', 1)
-            ->orWhere('pos', 0)
-            ->where('order_status', '!=', 'pending');
-        }) 
-        ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-        ->sum('amount');
-
-        $total_discount = Order::
-        select("id")
-        ->where('cashier_man_id', $request->user()->id)
-        ->where('shift', $request->user()->shift_number)
-        ->where("is_void", 0) 
-        ->where("due", 0)
-        ->where("due_module", 0)
-        ->where(function($query) {
-            $query->where('status', 1)
-            ->orWhereNull('status');
-        }) 
-        ->where(function($query) {
-            $query->where('due_from_delivery', 0)
-            ->where('order_type', "delivery")
-            ->orwhere('due_from_delivery', 1)
-            ->where('order_type', "!=", "delivery");
-        }) 
-        ->where(function($query){
-            $query->where('pos', 1)
-            ->orWhere('pos', 0)
-            ->where('order_status', '!=', 'pending');
-        }) 
-        ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-        ->sum('total_discount');
-
-        $total_tax = Order::
-        select("id")
-        ->where('cashier_man_id', $request->user()->id)
-        ->where('shift', $request->user()->shift_number)
-        ->where("is_void", 0) 
-        ->where("due", 0)
-        ->where("due_module", 0)
-        ->where(function($query) {
-            $query->where('status', 1)
-            ->orWhereNull('status');
-        }) 
-        ->where(function($query) {
-            $query->where('due_from_delivery', 0)
-            ->where('order_type', "delivery")
-            ->orwhere('due_from_delivery', 1)
-            ->where('order_type', "!=", "delivery");
-        }) 
-        ->where(function($query){
-            $query->where('pos', 1)
-            ->orWhere('pos', 0)
-            ->where('order_status', '!=', 'pending');
-        }) 
-        ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-        ->sum('total_tax');
-
-        $principle_price = $total_orders + $total_discount - $total_tax;
-        $price_after_discount = $total_orders - $total_tax;
-        
-        $shift = $this->cashier_shift 
-        ->where('shift', auth()->user()->shift_number)  
-        ->where("cashier_man_id", $request->user()->id)
-        ->first();
-        $expenses = $this->expenses
-        ->where('created_at', '>=', $shift->start_time ?? now())
-        ->where('created_at', '<=', $shift->end_time ?? now())
-        ->where("branch_id", $request->user()->branch_id)
-        ->where("cahier_man_id", $request->user()->id)
-        ->sum('amount');
-        $start_amount = $shift->amount ?? 0; 
-        $expenses = $expenses;
-        $financial = FinantiolAcounting::
-        where("main", 1)
-        ->whereHas('branch', function($query){
-            return $query->where("branches.id", auth()->user()->branch_id);
-        })
-        ->first();    
-        $order_financial = OrderFinancial::
-        where("financial_id", $financial->id ?? 0)
-        ->whereHas("order", function($query){
-            $query
-            ->where('cashier_man_id', auth()->user()->id)
-            ->where('shift', auth()->user()->shift_number)
-            ->where("is_void", 0) 
-            ->where("due", 0)
-            ->where("due_module", 0);
-        })
-        ->sum("amount");
-        $expenses = $this->expenses
-        ->where("financial_account_id", $financial->id ?? 0)
-        ->where('created_at', '>=', $shift->start_time ?? now())
-        ->where('created_at', '<=', $shift->end_time ?? now())
-        ->where("branch_id", $request->user()->branch_id)
-        ->where("cahier_man_id", $request->user()->id)
-        ->sum('amount');
-        $net_cash_drawer2 = $order_financial + $start_amount - $expenses;
-        $net_cash_drawer = $total_orders + $start_amount - $expenses;
-        $actual_total = $total_orders + $start_amount - $expenses;
-        $cashier_shift = $this->cashier_shift
-        ->where("shift", auth()->user()->shift_number)
-        ->where("cashier_man_id", auth()->user()->id)
-        ->with("financial")
-        ->first();
-        if($request->user()->hall_orders){
-            $hall_orders = CafeLocation::query()
-            ->selectRaw("
-                cafe_locations.id as hall_id,
-                cafe_locations.name as hall_name,
-                COUNT(orders.id) as order_count
-            ")
-            ->where("cafe_locations.branch_id", auth()->user()->branch_id)
-            ->leftJoin('cafe_tables', 'cafe_tables.location_id', '=', 'cafe_locations.id')
-            ->leftJoin('orders', function ($join) use ($request) {
-                $join->on('orders.table_id', '=', 'cafe_tables.id')
-                    ->where('orders.branch_id', $request->user()->branch_id)
-                    ->where('orders.cashier_man_id', $request->user()->id)
-                    ->where('orders.is_void', 0)
-                    ->where('orders.shift', $request->user()->shift_number);
-            })
-            ->groupBy('cafe_locations.id', 'cafe_locations.name')
-            ->get();
+        $user = $request->user();
+        if (!password_verify($request->input('password'), $user->password)) {
+            return response()->json([
+                'errors' => 'password wrong',
+            ], 400);
         }
-        if (($request->user()->report == "unactive" && password_verify($request->input('password'), $request->user()->password)) ||
-        $request->user()->enter_amount && password_verify($request->input('password'), $request->user()->password)) {
-            $validator = Validator::make($request->all(), [
-                'amount' => ['required', 'numeric'], 
+
+        $shiftService = app(ShiftService::class);
+        $shiftNumber = $shiftService->resolveActiveShiftNumber($user);
+
+        if (!$shiftNumber) {
+            return response()->json([
+                'errors' => 'No active shift found for this cashier',
+            ], 400);
+        }
+
+        $requiresAmount = ($user->report == 'unactive') || (bool) $user->enter_amount;
+        if ($requiresAmount) {
+            $amountValidator = Validator::make($request->all(), [
+                'amount' => ['required', 'numeric'],
             ]);
-            if ($validator->fails()) { // if Validate Make Error Return Message Error
+            if ($amountValidator->fails()) {
                 return response()->json([
-                    'errors' => $validator->errors(),
-                ],400);
+                    'errors' => $amountValidator->errors(),
+                ], 400);
             }
-            $main_financial_id = FinantiolAcounting::
-            where("main", 1)
-            ->whereHas('branch', function($query){
-                return $query->where("branches.id", auth()->user()->branch_id);
-            })
-            ->first()?->id ?? 0;
-            
-            $orders_ids = Order::
-            select("id")
-            ->where('cashier_man_id', $request->user()->id)
-            ->where('shift', $request->user()->shift_number)
-            ->where("is_void", 0)  
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->pluck('id')
-            ->toArray();
-            
-            $total_financial_accounts = OrderFinancial::
-            selectRaw("financial_id ,SUM(amount) as total_amount")
-            ->whereIn("order_id", $orders_ids)
-            ->where("financial_id", $main_financial_id) 
-            ->sum("amount");
-            $cash_expenses = $this->expenses
-            ->where('created_at', '>=', $shift->start_time ?? now())
-            ->where('created_at', '<=', $shift->end_time ?? now())
-            ->where("financial_account_id", $main_financial_id)
-            ->where("branch_id", $request->user()->branch_id)
-            ->where("cahier_man_id", $request->user()->id)
-            ->sum('amount');
-            $gap = $total_financial_accounts - $cash_expenses - $request->amount; 
-            $shift = CashierShift::
-            where("cashier_man_id", $request->user()->id)
-            ->where("cashier_id", $request->user()->cashier_id)
-            ->orderByDesc("created_at")
-            ->first()?->shift ?? null;
-            CashierGap::create([
-                'cashier_id' => $request->user()->cashier_id,
-                'cashier_man_id' => $request->user()->id,
-                'amount' => $gap,
-                'cashier_amount' => $request->amount,
-                'shift' => $request->user()->shift_number,
-            ]);  
-        }   
-        if (($request->user()->report == "unactive" && password_verify($request->input('password'), $request->user()->password))) {
+        }
+
+        $cashierAmount = (float) ($request->amount ?? 0);
+
+        $cashierShift = $this->cashier_shift
+            ->where('shift', $shiftNumber)
+            ->where('cashier_man_id', $user->id)
+            ->with('financial')
+            ->first();
+
+        $summary = $shiftService->calculateShiftSummary(
+            (int) $user->id,
+            $user->branch_id,
+            $shiftNumber,
+            $cashierShift,
+            $cashierAmount
+        );
+
+        $hall_orders = null;
+        if ($user->hall_orders) {
+            $hall_orders = CafeLocation::query()
+                ->selectRaw('
+                    cafe_locations.id as hall_id,
+                    cafe_locations.name as hall_name,
+                    COUNT(orders.id) as order_count
+                ')
+                ->where('cafe_locations.branch_id', $user->branch_id)
+                ->leftJoin('cafe_tables', 'cafe_tables.location_id', '=', 'cafe_locations.id')
+                ->leftJoin('orders', function ($join) use ($user, $shiftNumber) {
+                    $join->on('orders.table_id', '=', 'cafe_tables.id')
+                        ->where('orders.branch_id', $user->branch_id)
+                        ->where('orders.cashier_man_id', $user->id)
+                        ->where('orders.is_void', 0)
+                        ->where('orders.shift', $shiftNumber);
+                })
+                ->groupBy('cafe_locations.id', 'cafe_locations.name')
+                ->get();
+        }
+
+        if ($requiresAmount) {
+            $shiftService->recordCashierGap(
+                $user->cashier_id ?? $cashierShift?->cashier_id,
+                (int) $user->id,
+                $shiftNumber,
+                $summary['gap'],
+                $cashierAmount
+            );
+        }
+
+        if ($user->report == 'unactive') {
             $arr = [
-                "principle_price" => $principle_price,
-                "price_after_discount" => $price_after_discount,
-                "start_amount" => $start_amount,
-                "expenses" => $expenses, 
-                "total_orders" => $total_orders, 
-                "actual_total" => $actual_total,
-                "gap" => $gap,
-                "cashier_amount" => $request->amount,
-                "net_cash_drawer" => $net_cash_drawer,
-                "net_cash_drawer2" => $net_cash_drawer2,
-                "orders_count" => $orders_count,
-                "orders_amount" => $orders_amount,
-                "table_people" => $people,
+                'principle_price' => $summary['principle_price'],
+                'price_after_discount' => $summary['price_after_discount'],
+                'start_amount' => $summary['start_amount'],
+                'expenses' => $summary['total_expenses'],
+                'total_orders' => $summary['total_orders'],
+                'actual_total' => $summary['actual_total'],
+                'gap' => $summary['gap'],
+                'cashier_amount' => $cashierAmount,
+                'net_cash_drawer' => $summary['net_cash_drawer'],
+                'net_cash_drawer2' => $summary['net_cash_drawer2'],
+                'orders_count' => $summary['orders_count'],
+                'orders_amount' => $summary['orders_amount'],
+                'table_people' => $summary['table_people'],
             ];
-            if(isset($hall_orders)){
+            if ($hall_orders !== null) {
                 $arr['hall_orders'] = $hall_orders;
             }
+
             return response()->json($arr);
         }
-        if($request->user()->report != "unactive" && password_verify($request->input('password'), $request->user()->password)){
-            $order_count = Order::
-            select("id")
-            ->where('cashier_man_id', $request->user()->id)
-            ->where('shift', $request->user()->shift_number)
-            ->count();
-            
-            $void_order_count = Order::  
-            where("is_void", 1)     
-            ->where("branch_id", $request->user()->branch_id)
-            ->where('cashier_man_id', $request->user()->id)
-            ->where('shift', $request->user()->shift_number)
-            ->count();
-            $void_order_sum = Order::  
-            where("is_void", 1)    
-            ->where("branch_id", $request->user()->branch_id)
-            ->where('cashier_man_id', $request->user()->id)
-            ->where('shift', $request->user()->shift_number)
-            ->sum("amount");
 
-            $take_away_orders = Order::
-            select("id")
-            ->where('cashier_man_id', $request->user()->id)
-            ->where('shift', $request->user()->shift_number)
-            ->where("order_type", "take_away") 
-            ->where("is_void", 0)  
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->pluck('id')
-            ->toArray();
-            $delivery_orders = Order::
-            select("id")
-            ->where('cashier_man_id', $request->user()->id)
-            ->where('shift', $request->user()->shift_number)
-            ->where("order_type", "delivery")
-            ->where("due_from_delivery", 0)
-            ->where("is_void", 0)  
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->pluck('id')
-            ->toArray();
-            $dine_in_orders = Order::
-            select("id")
-            ->where('cashier_man_id', $request->user()->id)
-            ->where('shift', $request->user()->shift_number)
-            ->where("order_type", "dine_in")
-            ->where("is_void", 0)  
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->pluck('id')
-            ->toArray();
-            
-            $shift = $this->cashier_shift
-            ->where('shift', $request->user()->shift_number)
-            ->where('cashier_man_id', $request->user()->id)
-            ->first();
-            $expenses = $this->expenses
-            ->where('created_at', '>=', $shift->start_time ?? now())
-            ->where('created_at', '<=', $shift->end_time ?? now())
-            ->where("branch_id", $request->user()->branch_id)
-            ->where("cahier_man_id", $request->user()->id)
-            ->with("financial_account")
-            ->get();
-            
-            $delivery_financial_accounts = OrderFinancial::
-            selectRaw("financial_id ,SUM(amount) as total_amount")
-            ->whereIn("order_id", $delivery_orders)
-            ->with("financials")
-            ->groupBy("financial_id") 
-            ->get();
-            
-            $due_module = Order:: 
-            where("due_module", ">", 0)
-            ->where('cashier_man_id', $request->user()->id)
-            ->where('shift', $request->user()->shift_number)
-            ->where("is_void", 0)  
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->sum("due_module");
-            $due_user = Order:: 
-            where("due", 1)
-            ->where('cashier_man_id', $request->user()->id)
-            ->where('shift', $request->user()->shift_number)
-            ->where("is_void", 0)  
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->sum("amount");
-
-            $take_away_financial_accounts = OrderFinancial::
-            selectRaw("financial_id ,SUM(amount) as total_amount")
-            ->whereIn("order_id", $take_away_orders)
-            ->with("financials")
-            ->groupBy("financial_id") 
-            ->get();
-            $dine_in_financial_accounts = OrderFinancial::
-            selectRaw("financial_id ,SUM(amount) as total_amount")
-            ->whereIn("order_id", $dine_in_orders)
-            ->with("financials")
-            ->groupBy("financial_id") 
-            ->get();
-            $financial_accounts = [];
-            $financial_accounts2 = [];
-            $total_amount = 0;
-            foreach ($delivery_financial_accounts as $item) {
-                $total_amount += $item->total_amount;
-                if(isset($financial_accounts[$item->financial_id])){
-                    $financial_accounts[$item->financial_id] = [
-                        "financial_id" => $item->financial_id,
-                        "financial_name" => $item?->financials?->name,
-                        "total_amount_delivery" => $item->total_amount + $financial_accounts[$item->financial_id]['total_amount_delivery'], 
-                        "total_amount_take_away" => $financial_accounts[$item->financial_id]['total_amount_take_away'],
-                        "total_amount_dine_in" => $financial_accounts[$item->financial_id]['total_amount_dine_in'],
-                    ];
-                    $financial_accounts2[$item->financial_id] = [
-                        "financial_id" => $item->financial_id,
-                        "financial_name" => $item?->financials?->name,
-                        "total_amount_delivery" => $item->total_amount + $financial_accounts2[$item->financial_id]['total_amount_delivery'], 
-                        "total_amount_take_away" => $financial_accounts2[$item->financial_id]['total_amount_take_away'],
-                        "total_amount_dine_in" => $financial_accounts2[$item->financial_id]['total_amount_dine_in'],
-                    ];
-                }
-                else{
-                    $financial_accounts[$item->financial_id] = [
-                        "financial_id" => $item->financial_id,
-                        "financial_name" => $item?->financials?->name, 
-                        "total_amount_delivery" => $item->total_amount ,
-                        "total_amount_take_away" => 0,
-                        "total_amount_dine_in" => 0,
-                    ];
-                    $financial_accounts2[$item->financial_id] = [
-                        "financial_id" => $item->financial_id,
-                        "financial_name" => $item?->financials?->name, 
-                        "total_amount_delivery" => $item->total_amount ,
-                        "total_amount_take_away" => 0,
-                        "total_amount_dine_in" => 0,
-                    ];
-                }
-            }
-            foreach ($take_away_financial_accounts as $item) {
-                $total_amount += $item->total_amount;
-                if(isset($financial_accounts[$item->financial_id])){
-                    $financial_accounts[$item->financial_id] = [
-                        "financial_id" => $item->financial_id,
-                        "financial_name" => $item?->financials?->name, 
-                        "total_amount_delivery" => $financial_accounts[$item->financial_id]['total_amount_delivery'], 
-                        "total_amount_take_away" => $item->total_amount + $financial_accounts[$item->financial_id]['total_amount_take_away'],
-                        "total_amount_dine_in" => $financial_accounts[$item->financial_id]['total_amount_dine_in'],
-                    ];
-                    $financial_accounts2[$item->financial_id] = [
-                        "financial_id" => $item->financial_id,
-                        "financial_name" => $item?->financials?->name, 
-                        "total_amount_delivery" => $financial_accounts2[$item->financial_id]['total_amount_delivery'], 
-                        "total_amount_take_away" => $item->total_amount + $financial_accounts2[$item->financial_id]['total_amount_take_away'],
-                        "total_amount_dine_in" => $financial_accounts2[$item->financial_id]['total_amount_dine_in'],
-                    ];
-                }
-                else{
-                    $financial_accounts[$item->financial_id] = [
-                        "financial_id" => $item->financial_id,
-                        "financial_name" => $item?->financials?->name, 
-                        "total_amount_delivery" => 0 ,
-                        "total_amount_take_away" => $item->total_amount,
-                        "total_amount_dine_in" => 0,
-                    ];
-                    $financial_accounts2[$item->financial_id] = [
-                        "financial_id" => $item->financial_id,
-                        "financial_name" => $item?->financials?->name, 
-                        "total_amount_delivery" => 0 ,
-                        "total_amount_take_away" => $item->total_amount,
-                        "total_amount_dine_in" => 0,
-                    ];
-                }
-            }
-            foreach ($dine_in_financial_accounts as $item) {
-                $total_amount += $item->total_amount;
-                if(isset($financial_accounts[$item->financial_id])){
-                    $financial_accounts[$item->financial_id] = [
-                        "financial_id" => $item->financial_id,
-                        "financial_name" => $item?->financials?->name,
-                        "total_amount_delivery" => $financial_accounts[$item->financial_id]['total_amount_delivery'], 
-                        "total_amount_take_away" => $financial_accounts[$item->financial_id]['total_amount_take_away'],
-                        "total_amount_dine_in" => $item->total_amount + $financial_accounts[$item->financial_id]['total_amount_dine_in'],
-                    ];
-                    $financial_accounts2[$item->financial_id] = [
-                        "financial_id" => $item->financial_id,
-                        "financial_name" => $item?->financials?->name,
-                        "total_amount_delivery" => $financial_accounts2[$item->financial_id]['total_amount_delivery'], 
-                        "total_amount_take_away" => $financial_accounts2[$item->financial_id]['total_amount_take_away'],
-                        "total_amount_dine_in" => $item->total_amount + $financial_accounts2[$item->financial_id]['total_amount_dine_in'],
-                    ];
-                }
-                else{
-                    $financial_accounts[$item->financial_id] = [
-                        "financial_id" => $item->financial_id,
-                        "financial_name" => $item?->financials?->name,
-                        "total_amount_delivery" => 0 ,
-                        "total_amount_take_away" => 0,
-                        "total_amount_dine_in" => $item->total_amount,
-                    ];
-                    $financial_accounts2[$item->financial_id] = [
-                        "financial_id" => $item->financial_id,
-                        "financial_name" => $item?->financials?->name,
-                        "total_amount_delivery" => 0 ,
-                        "total_amount_take_away" => 0,
-                        "total_amount_dine_in" => $item->total_amount,
-                    ];
-                }
-            }
-            $expenses_total = 0;
-            foreach ($expenses as $item) {
-                $expenses_total += $item->amount;
-                $total_amount -= $item->amount;
-                if(isset($financial_accounts[$item->financial_account_id])){
-                    $financial_accounts[$item->financial_account_id] = [
-                        "financial_id" => $item->financial_account_id,
-                        "financial_name" => $item?->financial_account?->name,
-                        "total_amount_delivery" => $financial_accounts[$item->financial_account_id]['total_amount_delivery'] - $item->amount, 
-                        "total_amount_take_away" => $financial_accounts[$item->financial_account_id]['total_amount_take_away'],
-                        "total_amount_dine_in" => $financial_accounts[$item->financial_account_id]['total_amount_dine_in'],
-                    ];
-                }
-                else{
-                    $financial_accounts[$item->financial_account_id] = [
-                        "financial_id" => $item->financial_account_id,
-                        "financial_name" => $item?->financial_account?->name,
-                        "total_amount_delivery" => -$item->amount ,
-                        "total_amount_take_away" => 0,
-                        "total_amount_dine_in" => 0,
-                    ];
-                }
-            }
-            $financial_accounts = collect($financial_accounts);
-            $financial_accounts = $financial_accounts->values();
-            
-            $expenses = $this->expenses
-            ->selectRaw("financial_account_id, category_id, SUM(amount) AS total")
-            ->where('created_at', '>=', $shift->start_time ?? now())
-            ->where('created_at', '<=', $shift->end_time ?? now())
-            ->where("branch_id", $request->user()->branch_id)
-            ->where("cahier_man_id", $request->user()->id)
-            ->with("financial_account", "category")
-            ->groupBy("financial_account_id")
-            ->groupBy("category_id")
-            ->get()
-            ->map(function($item){
-                return [
-                    "financial_account" => $item?->financial_account?->name,
-                    "category" => $item?->category?->name,
-                    "total" => $item->total,
-                ];
-            });
-            $online_order_paid = $this->orders
-            ->selectRaw("payment_method_id, SUM(amount) AS amount")
-            ->where("pos", 0)
-            ->where(function($query){
-                $query->where("payment_method_id", "!=", 2)
-                ->where(function($q){
-                    $q->where("status", 1)
-                    ->orWhereNull("status");
-                })
-                ->orWhereHas("financial_accountigs");
+        $captain_order = $this->orders
+            ->selectRaw('
+                orders.captain_id,
+                finantiol_acountings.id as financial_id,
+                finantiol_acountings.name as financial_name,
+                SUM(order_financials.amount) AS total_financial
+            ')
+            ->join('order_financials', 'orders.id', '=', 'order_financials.order_id')
+            ->join('finantiol_acountings', 'finantiol_acountings.id', '=', 'order_financials.financial_id')
+            ->where('orders.pos', 1)
+            ->whereNotNull('orders.captain_id')
+            ->where(function ($q) {
+                $q->where('orders.status', 1)
+                    ->orWhereNull('orders.status');
             })
-            ->where('shift', $request->user()->shift_number)
-            ->with("payment_method")
-            ->groupBy("payment_method_id")
-            ->groupBy("order_type")
-            ->get()
-            ->map(function($item){
-                return [
-                    "payment_method" => $item?->payment_method?->name,
-                    "payment_method_id" => $item->payment_method_id,
-                    "amount" => $item->amount,
-                ];
-            });
-            $online_order_unpaid = $this->orders
-            ->selectRaw("payment_method_id, SUM(amount) AS amount")
-            ->where("pos", 0) 
-            ->where("payment_method_id", 2)
-            ->whereDoesntHave("financial_accountigs")
-            ->where(function($q){
-                $q->where("status", 1)
-                ->orWhereNull("status");
-            }) 
-            ->where('shift', $request->user()->shift_number)
-            ->with("payment_method")
-            ->groupBy("payment_method_id")
-            ->groupBy("order_type")
-            ->get()
-            ->map(function($item){
-                return [
-                    "payment_method" => $item?->payment_method?->name,
-                    "payment_method_id" => $item->payment_method_id,
-                    "amount" => $item->amount,
-                ];
-            });
-            $paid_online_order = [];
-            foreach ($online_order_paid as $item) {
-                if(isset($paid_online_order[$item['payment_method_id']])){
-                    $paid_online_order[$item['payment_method_id']] = [
-                        "payment_method" => $item['payment_method'],
-                        "payment_method_id" => $item['payment_method_id'],
-                        "amount" => $item['amount'] + $paid_online_order[$item['payment_method_id']]['amount'],
-                    ];
-                }
-                else{
-                    $paid_online_order[$item['payment_method_id']] = [
-                        "payment_method" => $item['payment_method'],
-                        "payment_method_id" => $item['payment_method_id'],
-                        "amount" => $item['amount'],
-                    ]; 
-                }
-            }
-            $unpaid_online_order = [];
-            foreach ($online_order_unpaid as $item) {
-                if(isset($unpaid_online_order[$item['payment_method_id']])){
-                    $unpaid_online_order[$item['payment_method_id']] = [
-                        "payment_method" =>  $item['payment_method'],
-                        "payment_method_id" => $item['payment_method_id'],
-                        "amount" => $item['amount'] + $unpaid_online_order[$item['payment_method_id']]['amount'],
-                    ];
-                }
-                else{
-                    $unpaid_online_order[$item['payment_method_id']] = [
-                        "payment_method" =>  $item['payment_method'],
-                        "payment_method_id" => $item['payment_method_id'],
-                        "amount" => $item['amount'],
-                    ]; 
-                }
-            }
-            $online_order = [
-                'paid' => array_values($paid_online_order),
-                'un_paid' => array_values($unpaid_online_order),
-            ];
+            ->where('orders.shift', $shiftNumber)
+            ->where('orders.is_void', 0)
+            ->with('captain')
+            ->groupBy('orders.captain_id', 'finantiol_acountings.id', 'finantiol_acountings.name')
+            ->get();
 
-            if($request->user()->report == "all"){
-                $group_modules = $this->orders
-                ->selectRaw("module_id, SUM(amount) AS amount, SUM(due_module) AS due_module, group_products.name AS module_name")
+        if ($user->report == 'all') {
+            $group_modules = $this->orders
+                ->selectRaw('module_id, SUM(amount) AS amount, SUM(due_module) AS due_module, group_products.name AS module_name')
                 ->join('group_products', 'group_products.id', '=', 'orders.module_id')
-                ->with("group_module")
-                ->groupBy("module_id", 'group_products.name')
-                ->where('shift', $request->user()->shift_number)
+                ->with('group_module')
+                ->groupBy('module_id', 'group_products.name')
+                ->where('shift', $shiftNumber)
+                ->where('is_void', 0)
                 ->get()
-                ->map(function($item){
+                ->map(function ($item) {
                     return [
-                        "amount" => $item->amount,
-                        "due" => $item->due_module,
-                        "module" => $item?->module_name,
+                        'amount' => $item->amount,
+                        'due' => $item->due_module,
+                        'module' => $item?->module_name,
                     ];
                 });
-                
-                $captain_order = $this->orders
-                ->selectRaw("
-                    orders.captain_id, 
-                    finantiol_acountings.id as financial_id,
-                    finantiol_acountings.name as financial_name, 
-                    SUM(order_financials.amount) AS total_financial
-                ")
-                ->join("order_financials", "orders.id", "=", "order_financials.order_id")
-                ->join("finantiol_acountings", "finantiol_acountings.id", "=", "order_financials.financial_id")
-                ->where("orders.pos", 1)
-                ->whereNotNull("orders.captain_id")
-                ->where(function($q) {
-                    $q->where("orders.status", 1)
-                    ->orWhereNull("orders.status");
-                })
-                ->where('orders.shift', $request->user()->shift_number)
-                ->where("orders.is_void", 0)
-                ->with('captain') // لجلب بيانات الكابتن (الاسم وغيره) من العلاقة
-                ->groupBy("orders.captain_id", "finantiol_acountings.id", "finantiol_acountings.name")
-                ->get();
-                $start_balance = [
-                    "amount" => $cashier_shift->amount ?? 0,
-                    "financial" => $cashier_shift?->financial?->name,
-                ];
-                $arr = [
-                    "principle_price" => $principle_price,
-                    "price_after_discount" => $price_after_discount,
-                    "actual_total" => $actual_total,
-                    "start_amount" => $start_amount,
-                    "expenses" => $expenses, 
-                    'perimission' => true,
-                    'financial_accounts' => $financial_accounts,
-                    'financial_accounts2' => $financial_accounts2,
-                    'order_count' => $order_count,
-                    'total_amount' => $total_amount, 
-                    'expenses_total' => $expenses_total,
-                    "total_orders" => $total_orders,  
-                    'group_modules' => $group_modules, 
-                    'expenses' => $expenses, 
-                    "net_cash_drawer2" => $net_cash_drawer2,
-                    'online_order' => $online_order,
-                    'report_role' => $request->user()->report,
-                    "void_order_count" => $void_order_count,
-                    "void_order_sum" => $void_order_sum,
-                    "captain_order" => $captain_order,
-                    "due_module" => $due_module,
-                    "due_user" => $due_user,
-                    "start_balance" => $start_balance,
-                    "net_cash_drawer" => $net_cash_drawer,
-                    "orders_count" => $orders_count,
-                    "orders_amount" => $orders_amount,
-                    "table_people" => $people,
-                ];
-                if(isset($hall_orders)){
-                    $arr['hall_orders'] = $hall_orders;
-                }
-                if($request->user()->service_fees){
-                    $service_fees = Order::
-                    select("id")
-                    ->where('cashier_man_id', $request->user()->id)
-                    ->where('shift', $request->user()->shift_number)
-                    ->where("is_void", 0) 
-                    ->where(function($query) {
-                        $query->where('status', 1)
-                        ->orWhereNull('status');
-                    }) 
-                    ->where(function($query){
-                        $query->where('pos', 1)
-                        ->orWhere('pos', 0)
-                        ->where('order_status', '!=', 'pending');
-                    }) 
-                    ->where(function($query) {
-                        $query->where('due_from_delivery', 0)
-                        ->where('order_type', "delivery")
-                        ->orwhere('due_from_delivery', 1)
-                        ->where('order_type', "!=", "delivery");
-                    }) 
-                    ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-                    ->sum('service_fees');
-                    $arr['service_fees'] = $service_fees;
-                }
-                if($request->user()->total_tax){
-                    $total_tax = Order::
-                    select("id")
-                    ->where('cashier_man_id', $request->user()->id)
-                    ->where('shift', $request->user()->shift_number)
-                    ->where("is_void", 0) 
-                    ->where(function($query) {
-                        $query->where('status', 1)
-                        ->orWhereNull('status');
-                    }) 
-                    ->where(function($query){
-                        $query->where('pos', 1)
-                        ->orWhere('pos', 0)
-                        ->where('order_status', '!=', 'pending');
-                    })
-      
-                    ->where(function($query) {
-                        $query->where('due_from_delivery', 0)
-                        ->where('order_type', "delivery")
-                        ->orwhere('due_from_delivery', 1)
-                        ->where('order_type', "!=", "delivery");
-                    }) 
-                    ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-                    ->sum('total_tax');
-                    $arr['total_tax'] = $total_tax;
-                } 
-                if($request->user()->enter_amount){
-                    $arr['gap'] = $gap;
-                    $arr['cashier_amount'] = $request->amount;
-                }
-                return response()->json($arr);
+
+            $arr = [
+                'principle_price' => $summary['principle_price'],
+                'price_after_discount' => $summary['price_after_discount'],
+                'actual_total' => $summary['actual_total'],
+                'start_amount' => $summary['start_amount'],
+                'expenses' => $summary['expenses_grouped'],
+                'perimission' => true,
+                'financial_accounts' => $summary['financial_accounts'],
+                'financial_accounts2' => $summary['financial_accounts2'],
+                'order_count' => $summary['order_count'],
+                'total_amount' => $summary['total_amount'],
+                'expenses_total' => $summary['expenses_total'],
+                'total_orders' => $summary['total_orders'],
+                'group_modules' => $group_modules,
+                'net_cash_drawer2' => $summary['net_cash_drawer2'],
+                'online_order' => $summary['online_order'],
+                'report_role' => $user->report,
+                'void_order_count' => $summary['void_order_count'],
+                'void_order_sum' => $summary['void_order_sum'],
+                'captain_order' => $captain_order,
+                'due_module' => $summary['due_module'],
+                'due_user' => $summary['due_user'],
+                'start_balance' => $summary['start_balance'],
+                'net_cash_drawer' => $summary['net_cash_drawer'],
+                'orders_count' => $summary['orders_count'],
+                'orders_amount' => $summary['orders_amount'],
+                'table_people' => $summary['table_people'],
+            ];
+            if ($hall_orders !== null) {
+                $arr['hall_orders'] = $hall_orders;
             }
-            elseif($request->user()->report == "financial"){
-                
-               $captain_order = $this->orders
-                ->selectRaw("
-                    orders.captain_id, 
-                    finantiol_acountings.id as financial_id,
-                    finantiol_acountings.name as financial_name, 
-                    SUM(order_financials.amount) AS total_financial
-                ")
-                ->join("order_financials", "orders.id", "=", "order_financials.order_id")
-                ->join("finantiol_acountings", "finantiol_acountings.id", "=", "order_financials.financial_id")
-                ->where("orders.pos", 1)
-                ->whereNotNull("orders.captain_id")
-                ->where(function($q) {
-                    $q->where("orders.status", 1)
-                    ->orWhereNull("orders.status");
-                })
-                ->where('orders.shift', $request->user()->shift_number)
-                ->where("orders.is_void", 0)
-                ->with('captain') // لجلب بيانات الكابتن (الاسم وغيره) من العلاقة
-                ->groupBy("orders.captain_id", "finantiol_acountings.id", "finantiol_acountings.name")
-                ->get();
-                $start_balance = [
-                    "amount" => $cashier_shift->amount,
-                    "financial" => $cashier_shift?->financial?->name,
-                ];
-                $arr = [
-                    "principle_price" => $principle_price,
-                    "price_after_discount" => $price_after_discount,
-                    "actual_total" => $actual_total,
-                    "start_amount" => $start_amount,
-                    "expenses" => $expenses, 
-                    "total_orders" => $total_orders, 
-                    'perimission' => true,
-                    'financial_accounts' => $financial_accounts2,
-                    'financial_accounts2' => $financial_accounts,
-                    'report_role' => $request->user()->report,
-                    'captain_order' => $captain_order,
-                    "due_module" => $due_module,
-                    "due_user" => $due_user,
-                    "start_balance" => $start_balance,
-                    "net_cash_drawer" => $net_cash_drawer,
-                    "net_cash_drawer2" => $net_cash_drawer2,
-                    "orders_count" => $orders_count,
-                    "orders_amount" => $orders_amount,
-                    "table_people" => $people,
-                ];
-                if(isset($hall_orders)){
-                    $arr['hall_orders'] = $hall_orders;
-                }
-                if($request->user()->enter_amount){
-                    $arr['gap'] = $gap;
-                    $arr['cashier_amount'] = $request->amount;
-                }
-                if($request->user()->service_fees){
-                    $service_fees = Order::
-                    select("id")
-                    ->where('cashier_man_id', $request->user()->id)
-                    ->where('shift', $request->user()->shift_number)
-                    ->where("is_void", 0) 
-                    ->where(function($query) {
-                        $query->where('status', 1)
-                        ->orWhereNull('status');
-                    }) 
-                    ->where(function($query){
-                        $query->where('pos', 1)
-                        ->orWhere('pos', 0)
-                        ->where('order_status', '!=', 'pending');
-                    })
-         
-                    ->where(function($query) {
-                        $query->where('due_from_delivery', 0)
-                        ->where('order_type', "delivery")
-                        ->orwhere('due_from_delivery', 1)
-                        ->where('order_type', "!=", "delivery");
-                    }) 
-                    ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-                    ->sum('service_fees');
-                    $arr['service_fees'] = $service_fees;
-                }
-                if($request->user()->total_tax){
-                    $total_tax = Order::
-                    select("id")
-                    ->where('cashier_man_id', $request->user()->id)
-                    ->where('shift', $request->user()->shift_number)
-                    ->where("is_void", 0) 
-                    ->where(function($query) {
-                        $query->where('status', 1)
-                        ->orWhereNull('status');
-                    }) 
-                    ->where(function($query){
-                        $query->where('pos', 1)
-                        ->orWhere('pos', 0)
-                        ->where('order_status', '!=', 'pending');
-                    })
-    
-                    ->where(function($query) {
-                        $query->where('due_from_delivery', 0)
-                        ->where('order_type', "delivery")
-                        ->orwhere('due_from_delivery', 1)
-                        ->where('order_type', "!=", "delivery");
-                    }) 
-                    ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-                    ->sum('total_tax');
-                    $arr['total_tax'] = $total_tax;
-                } 
-                return response()->json($arr);
+            if ($user->service_fees) {
+                $arr['service_fees'] = $summary['service_fees'];
             }
-        } 
+            if ($user->total_tax) {
+                $arr['total_tax'] = $summary['total_tax'];
+            }
+            if ($user->enter_amount) {
+                $arr['gap'] = $summary['gap'];
+                $arr['cashier_amount'] = $cashierAmount;
+            }
+
+            return response()->json($arr);
+        }
+
+        if ($user->report == 'financial') {
+            $arr = [
+                'principle_price' => $summary['principle_price'],
+                'price_after_discount' => $summary['price_after_discount'],
+                'actual_total' => $summary['actual_total'],
+                'start_amount' => $summary['start_amount'],
+                'expenses' => $summary['expenses_grouped'],
+                'total_orders' => $summary['total_orders'],
+                'perimission' => true,
+                'financial_accounts' => $summary['financial_accounts'],
+                'financial_accounts2' => $summary['financial_accounts2'],
+                'report_role' => $user->report,
+                'captain_order' => $captain_order,
+                'due_module' => $summary['due_module'],
+                'due_user' => $summary['due_user'],
+                'start_balance' => $summary['start_balance'],
+                'net_cash_drawer' => $summary['net_cash_drawer'],
+                'net_cash_drawer2' => $summary['net_cash_drawer2'],
+                'orders_count' => $summary['orders_count'],
+                'orders_amount' => $summary['orders_amount'],
+                'table_people' => $summary['table_people'],
+            ];
+            if ($hall_orders !== null) {
+                $arr['hall_orders'] = $hall_orders;
+            }
+            if ($user->enter_amount) {
+                $arr['gap'] = $summary['gap'];
+                $arr['cashier_amount'] = $cashierAmount;
+            }
+            if ($user->service_fees) {
+                $arr['service_fees'] = $summary['service_fees'];
+            }
+            if ($user->total_tax) {
+                $arr['total_tax'] = $summary['total_tax'];
+            }
+
+            return response()->json($arr);
+        }
 
         return response()->json([
-            'errors' => "password wrong", 
+            'errors' => 'password wrong',
         ], 400);
     }
 

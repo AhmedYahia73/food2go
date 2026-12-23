@@ -8,6 +8,8 @@ use App\Http\Requests\auth\LoginRequest;
 use App\Http\Requests\auth\SignupRequest;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\DB;
+use App\Services\ShiftService;
 use Google_Client;
 
 use App\Models\MainData;
@@ -549,11 +551,27 @@ class LoginController extends Controller
                 ->where("cashier_id", $request->cashier_id)
                 ->where("cashier_man_id", $user->id)
                 ->whereNull("end_time")
+                ->orderByDesc("id")
                 ->first();
                 if(!empty($cashier_shift)){
                     $start_shift = true;
+                    $user->shift_number = $cashier_shift->shift;
+                } else {
+                    $user->shift_number = null;
                 }
                 $user->cashier_id = $request->cashier_id;
+            } else {
+                $openShift = $this->cashier_shift
+                ->where("cashier_man_id", $user->id)
+                ->whereNull("end_time")
+                ->orderByDesc("id")
+                ->first();
+                if (!empty($openShift)) {
+                    $start_shift = true;
+                    $user->shift_number = $openShift->shift;
+                } else {
+                    $user->shift_number = null;
+                }
             }
             // if ($user->tokens()->exists()) {
             //     return response()->json([
@@ -625,40 +643,44 @@ class LoginController extends Controller
         if ($validation->fails()) {
             return response()->json($validation->errors(), 422);
         }
-        $cashier = $this->cashier_shift
-        ->max('shift') ?? 0;
-        $shift_number = $cashier + 1;
-        $this->cashier_shift
-        ->create([
-            'shift' => $shift_number,
-            'start_time' => now(),
-            'cashier_man_id' => $request->user()->id,
-            'cashier_id' => $request->cashier_id,
-            'amount' => $request->amount,
-            'financial_id' => $request->financial_id,
-        ]);
-        $request->user()->shift_number = $shift_number;
-        $request->user()->save();
-    
-        CashierMan::
-        where("id", $request->user()->id)
-        ->update([
-            "cashier_id" => $request->cashier_id ?? $request->user()->cashier_id
-        ]);
+
+        $shift_number = DB::transaction(function () use ($request) {
+            // Close any dangling unclosed shifts for this cashier_man so duplicate open shifts cannot exist
+            $this->cashier_shift
+                ->where('cashier_man_id', $request->user()->id)
+                ->whereNull('end_time')
+                ->update(['end_time' => now()]);
+
+            $maxShift = $this->cashier_shift->lockForUpdate()->max('shift') ?? 0;
+            $nextShift = $maxShift + 1;
+
+            $this->cashier_shift->create([
+                'shift' => $nextShift,
+                'start_time' => now(),
+                'cashier_man_id' => $request->user()->id,
+                'cashier_id' => $request->cashier_id ?? $request->user()->cashier_id,
+                'amount' => $request->amount,
+                'financial_id' => $request->financial_id,
+            ]);
+
+            $request->user()->shift_number = $nextShift;
+            $request->user()->cashier_id = $request->cashier_id ?? $request->user()->cashier_id;
+            $request->user()->save();
+
+            return $nextShift;
+        });
 
         return response()->json([
-            'success' => 'You open shift success'
+            'success' => 'You open shift success',
+            'shift_number' => $shift_number,
         ]);
     }
 
     public function end_shift(Request $request){
-        $this->cashier_shift
-        ->where('shift', $request->user()->shift_number)
-        ->where('cashier_man_id', $request->user()->id)
-        ->update([
-            'end_time' => now()
-        ]);
+        app(ShiftService::class)->closeOpenShiftsForCashierMan($request->user()->id);
+
         $request->user()->shift_number = null;
+        $request->user()->cashier_id = null;
         $request->user()->save();
         $request->user()->tokens()->delete();
 
