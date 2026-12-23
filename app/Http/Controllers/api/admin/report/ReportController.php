@@ -607,48 +607,10 @@ class ReportController extends Controller
         $orders = Order::
         orderByDesc("created_at");
 
-        if($request->from || $request->to){ 
-            
-            $time_sittings = TimeSittings::
-            get();
-            $items = [];
-            $count = 0;
-            $to = isset($time_sittings[0]) ? $time_sittings[0] : 0; 
-            $from = isset($time_sittings[0]) ? $time_sittings[0] : 0;
-            foreach ($time_sittings as $item) {
-                $items[$item->branch_id][] = $item;
-            }
-            foreach ($items as $item) {
-                if(count($item) > $count || (count($item) == $count && $item[count($item) - 1]->from > $to->from) ){
-                    $count = count($item);
-                    $to = $item[$count - 1];
-                } 
-                if($from->from > $item[0]->from){
-                    $from = $item[0];
-                }
-            }
-            if ($time_sittings->count() > 0) {
-                $from = $from->from;
-                $end = $request->to . ' ' . $to->from;
-                $hours = $to->hours;
-                $minutes = $to->minutes;
-                $from = $request->from . ' ' . $from;
-                $start = Carbon::parse($from);
-                $end = Carbon::parse($end);
-                $end = Carbon::parse($end)->addHours($hours)->addMinutes($minutes);
-                if ($start >= $end) {
-                    $end = $end->addDay();
-                }
-                if($start >= now()){
-                    $start = $start->subDay();
-                    $end = $end->subDay();
-                }
-    
-            } 
-            else {
-                $start = Carbon::parse(date('Y-m-d') . ' 00:00:00');
-                $end = Carbon::parse(date('Y-m-d') . ' 23:59:59');
-            } 
+        $start = null;
+        $end = null;
+        if($request->from || $request->to){
+            [$start, $end] = app(ReportDateRangeService::class)->resolveDateRange($request->from, $request->to);
             $orders = $orders
             ->where("created_at", ">=", $start)
             ->where("created_at", "<=", $end);
@@ -1767,547 +1729,37 @@ class ReportController extends Controller
         $validator = Validator::make($request->all(), [
             'branch_id' => ['exists:branches,id'], 
         ]);
-        if ($validator->fails()) { // if Validate Make Error Return Message Error
+        if ($validator->fails()) {
             return response()->json([
                 'errors' => $validator->errors(),
-            ],400);
-        } 
-
-        $time_sittings = TimeSittings::
-        get();
-    
-        $items = [];
-        $count = 0;
-        $to = isset($time_sittings[0]) ? $time_sittings[0] : 0; 
-        $from = isset($time_sittings[0]) ? $time_sittings[0] : 0;
-        foreach ($time_sittings as $item) {
-            $items[$item->branch_id][] = $item;
+            ], 400);
         }
-        foreach ($items as $item) {
-            if(count($item) > $count || (count($item) == $count && $item[count($item) - 1]->from > $to->from) ){
-                $count = count($item);
-                $to = $item[$count - 1];
-            } 
-            if($from->from > $item[0]->from){
-                $from = $item[0];
-            }
+
+        [$start, $end] = app(ReportDateRangeService::class)->resolveCurrentBusinessDay();
+        $reportService = app(OrderReportService::class);
+
+        if ($request->branch_id) {
+            $metrics = $reportService->buildInstantMetrics($start, $end, (int) $request->branch_id, true);
+            $metrics['start'] = $start->format('Y-m-d H:i');
+            $metrics['end'] = $end->format('Y-m-d H:i');
+
+            return response()->json($metrics);
         }
-        if ($time_sittings->count() > 0) {
-            $from = $from->from;
-            $end = date('Y-m-d') . ' ' . $to->from;
-            $hours = $to->hours;
-            $minutes = $to->minutes;
-            $from = date('Y-m-d') . ' ' . $from;
-            $start = Carbon::parse($from);
-            $report_time = CompanyInfo::
-            first()?->report_time ?? 1;
-            $end = $start->copy()->subHours($report_time)->addDay();
-			 
-        } else {
-            $start = Carbon::parse(date('Y-m-d') . ' 00:00:00');
-            $end = Carbon::parse(date('Y-m-d') . ' 23:59:59');
-        } 
-        if($request->branch_id){
-            $count_orders = Order:: 
-            where("branch_id", $request->branch_id)
-            ->whereBetween("created_at", [$start, $end])  
-            ->count();
-            $avg_orders = Order::
-            where("order_status", "!=", "faild_to_deliver")
-            ->where("order_status", "!=", "canceled")
-            ->where("branch_id", $request->branch_id)
-            ->whereBetween("created_at", [$start, $end])  
-            ->where("is_void", 0)  
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->avg("amount");
-            $total_orders = Order:: 
-            where("order_status", "!=", "faild_to_deliver")
-            ->where("order_status", "!=", "canceled")
-            ->where("branch_id", $request->branch_id)
-            ->whereBetween("created_at", [$start, $end]) 
-            ->where("is_void", 0)   
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->sum("amount");
-            $discount = Order::whereNotIn('order_status', ['faild_to_deliver', 'canceled'])
-            ->where('branch_id', $request->branch_id)
-            ->whereBetween("created_at", [$start, $end])
-            ->where("is_void", 0)   
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->selectRaw("
-                COALESCE(SUM(total_discount),0) +
-                COALESCE(SUM(coupon_discount),0) +
-                COALESCE(SUM(free_discount),0) AS total
-            ")
-            ->value('total');
-            $online_web = Order::
-            where("order_status", "!=", "faild_to_deliver")
-            ->where("order_status", "!=", "canceled") 
-            ->where("branch_id", $request->branch_id)
-            ->whereBetween("created_at", [$start, $end]) 
-            ->where("is_void", 0)   
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->where("pos", 0)
-            ->where("source", "web")
-            ->sum("amount");
-            $online_mobile = Order::
-            where("order_status", "!=", "faild_to_deliver")
-            ->where("order_status", "!=", "canceled") 
-            ->where("branch_id", $request->branch_id)
-            ->whereBetween("created_at", [$start, $end]) 
-            ->where("is_void", 0)   
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->where("pos", 0)
-            ->where("source", "mobile")
-            ->sum("amount");
-            $dine_in = Order::
-            where("order_status", "!=", "faild_to_deliver")
-            ->where("order_status", "!=", "canceled") 
-            ->where("branch_id", $request->branch_id)
-            ->whereBetween("created_at", [$start, $end]) 
-            ->where("is_void", 0)   
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->where("order_type", "dine_in") 
-            ->sum("amount");
-            $delivery = Order::
-            where("order_status", "!=", "faild_to_deliver")
-            ->where("order_status", "!=", "canceled") 
-            ->where("branch_id", $request->branch_id)
-            ->whereBetween("created_at", [$start, $end]) 
-            ->where("is_void", 0)   
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->where("order_type", "delivery") 
-            ->where("due_from_delivery", 0)
-            ->sum("amount");
-            $out_of_delivery = Order::
-            where("order_status", "!=", "faild_to_deliver")
-            ->where("order_status", "!=", "canceled") 
-            ->where("branch_id", $request->branch_id)
-            ->whereBetween("created_at", [$start, $end]) 
-            ->where("is_void", 0)  
-            ->where("order_type", "delivery") 
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->where("due_from_delivery", 1)
-            ->sum("amount");
-            $take_away = Order::
-            where("order_status", "!=", "faild_to_deliver")
-            ->where("order_status", "!=", "canceled") 
-            ->where("branch_id", $request->branch_id)
-            ->whereBetween("created_at", [$start, $end]) 
-            ->where("is_void", 0)  
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->where("order_type", "take_away") 
-            ->sum("amount"); 
-            $delivery_fees = Order:: 
-            where("branch_id", $request->branch_id)
-            ->whereBetween("created_at", [$start, $end]) 
-            ->where("is_void", 0)  
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->sum("delivery_fees"); 
-   
-            $void_order_count = Order:: 
-            whereBetween("created_at", [$start, $end]) 
-            ->where("is_void", 1)   
-            ->where("branch_id", $request->branch_id) 
-            ->count();
-            $void_order_sum = Order:: 
-            whereBetween("created_at", [$start, $end]) 
-            ->where("is_void", 1)    
-            ->where("branch_id", $request->branch_id)
-            ->sum("amount");
-            $total_tax = Order:: 
-            where("branch_id", $request->branch_id)
-            ->whereBetween("created_at", [$start, $end])  
-            ->where("is_void", 0)  
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->sum("total_tax");
-            $total_discount = Order:: 
-            where("branch_id", $request->branch_id)
-            ->whereBetween("created_at", [$start, $end])  
-            ->where("is_void", 0)  
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->sum("total_discount");
-            $service_fees = Order:: 
-            where("branch_id", $request->branch_id)
-            ->whereBetween("created_at", [$start, $end])  
-            ->where("is_void", 0)  
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->sum("service_fees");
-            $due_module = Order:: 
-            where("branch_id", $request->branch_id)
-            ->whereBetween("created_at", [$start, $end]) 
-            ->where("is_void", 0)  
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"]) 
-            ->where("due_module", ">", 0)
-            ->sum("due_module");
-            $paid_module = Order::
-            selectRaw("SUM(order_financials.amount) as total_amount, finantiol_acountings.name")
-            ->where("orders.branch_id", $request->branch_id)
-            ->leftJoin("order_financials", "order_financials.order_id", "orders.id")
-            ->leftJoin("finantiol_acountings", "finantiol_acountings.id", "order_financials.financial_id")
-            ->whereBetween("orders.created_at", [$start, $end]) 
-            ->where("is_void", 0) 
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"]) 
-            ->whereNotNull("module_id")
-            ->groupBy("financial_id",
-            "finantiol_acountings.name")
-            ->get();
-            $order_module = Order:: 
-            where("branch_id", $request->branch_id)
-            ->whereBetween("orders.created_at", [$start, $end]) 
-            ->where("is_void", 0) 
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"]) 
-            ->whereNotNull("module_id") 
-            ->count();
-            $due_user = Order:: 
-            where("branch_id", $request->branch_id)
-            ->whereBetween("created_at", [$start, $end]) 
-            ->where("is_void", 0)  
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"]) 
-            ->where("due", 1)
-            ->sum("amount");
 
-            return response()->json([
-                "due_module" => $due_module,
-                "due_user" => $due_user,
-                "total_orders" => $total_orders,
-                "principle_price" => $total_orders + $total_discount - $total_tax,
-                "price_after_discount" => $total_orders - $total_tax,
-                "service_fees" => $service_fees,
-                "avg_orders" => $avg_orders,
-                "count_orders" => $count_orders,
-                "discount" => $discount,
-                "online_web" => $online_web,
-                "online_mobile" => $online_mobile,
-                "dine_in" => $dine_in,
-                "delivery" => $delivery,
-                "out_of_delivery" => $out_of_delivery,
-                "take_away" => $take_away,
-                "void_order_count" => $void_order_count,
-                "void_order_sum" => $void_order_sum,
-                "total_tax" => $total_tax,
-                "total_discount" => $total_discount,
-                "delivery_fees" => $delivery_fees,
-                "paid_module" => $paid_module,
-                "order_module" => $order_module, 
-                $start->format("Y-m-d H:i"),
-                $end->format("Y-m-d H:i"),
-            ]);
+        $data = [];
+        $branches = Branch::get();
+        foreach ($branches as $item) {
+            $branchMetrics = $reportService->buildInstantMetrics($start, $end, (int) $item->id, false);
+            $branchMetrics['Branch'] = $item->name;
+            $data[] = $branchMetrics;
         }
-        else{ 
-            $data = [];
-            
-            $branches = Branch::get();
-            foreach ($branches as $item) {
-                $count_orders = Order:: 
-                where("branch_id", $item->id)
-                ->whereBetween("created_at", [$start, $end])  
-                ->count();
-                $avg_orders = Order::
-                where("order_status", "!=", "faild_to_deliver")
-                ->where("order_status", "!=", "canceled")
-                ->where("branch_id", $item->id)
-                ->whereBetween("created_at", [$start, $end])  
-                ->where("is_void", 0)  
-                ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-                ->avg("amount");
-                $total_orders = Order:: 
-                where("order_status", "!=", "faild_to_deliver")
-                ->where("order_status", "!=", "canceled")
-                ->where("branch_id", $item->id)
-                ->whereBetween("created_at", [$start, $end])  
-                ->where("is_void", 0)  
-                ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-                ->sum("amount");
-                $discount = Order::
-                whereNotIn('order_status', ['faild_to_deliver', 'canceled'])
-                ->where('branch_id', $item->id)
-                ->whereBetween("created_at", [$start, $end]) 
-                ->where("is_void", 0)   
-                ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-                ->selectRaw("
-                    COALESCE(SUM(total_discount),0) +
-                    COALESCE(SUM(coupon_discount),0) +
-                    COALESCE(SUM(free_discount),0) AS total
-                ")
-                ->value('total');
-                $online_web = Order::
-                where("order_status", "!=", "faild_to_deliver")
-                ->where("order_status", "!=", "canceled") 
-                ->where("branch_id", $item->id)
-                ->whereBetween("created_at", [$start, $end]) 
-                ->where("is_void", 0)  
-                ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-                ->where("pos", 0)
-                ->where("source", "web")
-                ->sum("amount");
-                $online_mobile = Order::
-                where("order_status", "!=", "faild_to_deliver")
-                ->where("order_status", "!=", "canceled") 
-                ->where("branch_id", $item->id)
-                ->whereBetween("created_at", [$start, $end]) 
-                ->where("is_void", 0)  
-                ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-                ->where("pos", 0)
-                ->where("source", "mobile")
-                ->sum("amount");
-                $dine_in = Order::
-                where("order_status", "!=", "faild_to_deliver")
-                ->where("order_status", "!=", "canceled") 
-                ->where("branch_id", $item->id)
-                ->whereBetween("created_at", [$start, $end]) 
-                ->where("is_void", 0)  
-                ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-                ->where("order_type", "dine_in") 
-                ->sum("amount");
-                $delivery = Order::
-                where("order_status", "!=", "faild_to_deliver")
-                ->where("order_status", "!=", "canceled") 
-                ->where("branch_id", $item->id)
-                ->whereBetween("created_at", [$start, $end]) 
-                ->where("is_void", 0)  
-                ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-                ->where("order_type", "delivery") 
-                ->where("due_from_delivery", 0)
-                ->sum("amount");
-                $out_of_delivery = Order::
-                where("order_status", "!=", "faild_to_deliver")
-                ->where("order_status", "!=", "canceled") 
-                ->where("branch_id", $item->id)
-                ->whereBetween("created_at", [$start, $end]) 
-                ->where("is_void", 0)  
-                ->where("due_from_delivery", 1) 
-                ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-                ->where("order_type", "delivery") 
-                ->sum("amount");
-                $take_away = Order::
-                where("order_status", "!=", "faild_to_deliver")
-                ->where("order_status", "!=", "canceled") 
-                ->where("branch_id", $item->id)
-                ->whereBetween("created_at", [$start, $end]) 
-                ->where("is_void", 0)  
-                ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-                ->where("order_type", "take_away") 
-                ->sum("amount");
-                $void_order_count = Order:: 
-                whereBetween("created_at", [$start, $end]) 
-                ->where("is_void", 1)   
-                ->where("branch_id", $item->id)  
-                ->count();
-                $void_order_sum = Order:: 
-                whereBetween("created_at", [$start, $end]) 
-                ->where("is_void", 1)   
-                ->where("branch_id", $item->id) 
-                ->sum("amount");
-                $total_tax = Order:: 
-                where("branch_id", $item->id)
-                ->whereBetween("created_at", [$start, $end]) 
-                ->where("is_void", 0)  
-                ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"]) 
-                ->sum("total_tax");
-                $total_discount = Order:: 
-                where("branch_id", $item->branch_id)
-                ->whereBetween("created_at", [$start, $end])  
-                ->where("is_void", 0)  
-                ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-                ->sum("total_discount"); 
-                $delivery_fees = Order:: 
-                where("branch_id", $item->id)
-                ->whereBetween("created_at", [$start, $end]) 
-                ->where("is_void", 0)  
-                ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-                ->sum("delivery_fees"); 
-                $service_fees = Order:: 
-                where("branch_id", $item->id)
-                ->whereBetween("created_at", [$start, $end])  
-                ->where("is_void", 0)  
-                ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-                ->sum("service_fees");
 
-                $data[] = [ 
-                    "service_fees" => $service_fees,
-                    "Branch" => $item->name,
-                    "total_orders" => $total_orders,
-                    "avg_orders" => $avg_orders,
-                    "count_orders" => $count_orders,
-                    "discount" => $discount,
-                    "online_web" => $online_web,
-                    "online_mobile" => $online_mobile,
-                    "dine_in" => $dine_in,
-                    "out_of_delivery" => $out_of_delivery,
-                    "delivery" => $delivery,
-                    "take_away" => $take_away,
-                    "void_order_count" => $void_order_count,
-                    "void_order_sum" => $void_order_sum,
-                    "total_tax" => $total_tax,
-                    "total_discount" => $total_discount,
-                    "delivery_fees" => $delivery_fees,
+        $overall = $reportService->buildInstantMetrics($start, $end, null, true);
+        $overall['data'] = $data;
+        $overall['start'] = $start->format('Y-m-d H:i');
+        $overall['end'] = $end->format('Y-m-d H:i');
 
-                    "principle_price" => $total_orders - $total_tax + $total_discount,
-                    "price_after_discount" => $total_orders - $total_tax,
-                ];
-            }
-            $count_orders = Order::
-            where("order_status", "!=", "faild_to_deliver")
-            ->where("order_status", "!=", "canceled") 
-            ->whereBetween("created_at", [$start, $end])
-            ->count();
-            $avg_orders = Order::
-            where("order_status", "!=", "faild_to_deliver")
-            ->where("order_status", "!=", "canceled")
-            ->whereBetween("created_at", [$start, $end]) 
-            ->where("is_void", 0)  
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->avg("amount");
-            $total_orders = Order:: 
-            where("order_status", "!=", "faild_to_deliver")
-            ->where("order_status", "!=", "canceled")
-            ->whereBetween("created_at", [$start, $end]) 
-            ->where("is_void", 0)   
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->sum("amount");
-            $discount = Order::whereNotIn('order_status', ['faild_to_deliver', 'canceled'])
-            ->where('branch_id', $request->branch_id)
-            ->whereBetween("created_at", [$start, $end]) 
-            ->where("is_void", 0)  
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->selectRaw("
-                COALESCE(SUM(total_discount),0) +
-                COALESCE(SUM(coupon_discount),0) +
-                COALESCE(SUM(free_discount),0) AS total
-            ")
-            ->value('total');
-            $online_web = Order::
-            where("order_status", "!=", "faild_to_deliver")
-            ->where("order_status", "!=", "canceled") 
-            ->whereBetween("created_at", [$start, $end]) 
-            ->where("is_void", 0)  
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->where("pos", 0)
-            ->where("source", "web")
-            ->sum("amount");
-            $online_mobile = Order::
-            where("order_status", "!=", "faild_to_deliver")
-            ->where("order_status", "!=", "canceled") 
-            ->whereBetween("created_at", [$start, $end]) 
-            ->where("is_void", 0)  
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->where("pos", 0)
-            ->where("source", "mobile")
-            ->sum("amount");
-            $dine_in = Order::
-            where("order_status", "!=", "faild_to_deliver")
-            ->where("order_status", "!=", "canceled") 
-            ->whereBetween("created_at", [$start, $end]) 
-            ->where("is_void", 0)  
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->where("order_type", "dine_in") 
-            ->sum("amount");
-            $delivery = Order::
-            where("order_status", "!=", "faild_to_deliver")
-            ->where("order_status", "!=", "canceled") 
-            ->whereBetween("created_at", [$start, $end]) 
-            ->where("is_void", 0)  
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->where("order_type", "delivery") 
-            ->where("due_from_delivery", 0)
-            ->sum("amount");
-            $out_of_delivery = Order::
-            where("order_status", "!=", "faild_to_deliver")
-            ->where("order_status", "!=", "canceled") 
-            ->whereBetween("created_at", [$start, $end]) 
-            ->where("due_from_delivery", 1)
-            ->where("is_void", 0)  
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->where("order_type", "delivery") 
-            ->sum("amount");
-            $take_away = Order::
-            where("order_status", "!=", "faild_to_deliver")
-            ->where("order_status", "!=", "canceled") 
-            ->whereBetween("created_at", [$start, $end]) 
-            ->where("is_void", 0)  
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->where("order_type", "take_away") 
-            ->sum("amount");
-            $void_order_count = Order:: 
-            whereBetween("created_at", [$start, $end]) 
-            ->where("is_void", 1)  
-            ->count();
-            $void_order_sum = Order:: 
-            whereBetween("created_at", [$start, $end]) 
-            ->where("is_void", 1)  
-            ->sum("amount");
-            $total_tax = Order:: 
-            whereBetween("created_at", [$start, $end])  
-            ->where("is_void", 0)  
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->sum("total_tax"); 
-            $delivery_fees = Order:: 
-            whereBetween("created_at", [$start, $end]) 
-            ->where("is_void", 0)  
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->sum("delivery_fees"); 
-            $service_fees = Order:: 
-            whereBetween("created_at", [$start, $end])  
-            ->where("is_void", 0)  
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-            ->sum("service_fees");
-            $due_module = Order:: 
-            whereBetween("created_at", [$start, $end]) 
-            ->where("is_void", 0)  
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"]) 
-            ->where("due_module", ">", 0)
-            ->sum("due_module");
-            $paid_module = Order::
-            selectRaw("SUM(order_financials.amount) as total_amount, finantiol_acountings.name")
-            ->leftJoin("order_financials", "order_financials.order_id", "orders.id")
-            ->leftJoin("finantiol_acountings", "finantiol_acountings.id", "order_financials.financial_id")
-            ->whereBetween("orders.created_at", [$start, $end]) 
-            ->where("is_void", 0) 
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"]) 
-            ->whereNotNull("module_id")
-            ->groupBy("financial_id",
-            "finantiol_acountings.name")
-            ->get();
-            $order_module = Order:: 
-            where("branch_id", $request->branch_id)
-            ->whereBetween("orders.created_at", [$start, $end]) 
-            ->where("is_void", 0) 
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"]) 
-            ->whereNotNull("module_id") 
-            ->count();
-            $due_user = Order:: 
-            whereBetween("created_at", [$start, $end]) 
-            ->where("is_void", 0)  
-            ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"]) 
-            ->where("due", 1)
-            ->sum("amount");
-
-            return response()->json([
-                "due_module" => $due_module,
-                "due_user" => $due_user,
-                "data" => $data,
-                "service_fees" => $service_fees,
-                "total_orders" => $total_orders,
-                "avg_orders" => $avg_orders,
-                "count_orders" => $count_orders,
-                "discount" => $discount,
-                "online_web" => $online_web,
-                "online_mobile" => $online_mobile,
-                "dine_in" => $dine_in,
-                "delivery" => $delivery,
-                "out_of_delivery" => $out_of_delivery,
-                "take_away" => $take_away,
-                "void_order_count" => $void_order_count,
-                "void_order_sum" => $void_order_sum,
-                "total_tax" => $total_tax,
-                "delivery_fees" => $delivery_fees,
-                "paid_module" => $paid_module,
-                "order_module" => $order_module,
-
-                "principle_price" => $total_orders - $total_tax + $discount,
-                "price_after_discount" => $total_orders - $total_tax,
-            ]);
-        }
+        return response()->json($overall);
     }
 
     public function product_report_lists(Request $request){
@@ -2417,55 +1869,17 @@ class ReportController extends Controller
         
         
         $locale = $request->locale ?? "ar";
-        $time_sittings = TimeSittings::
-        get();
-      
-        $items = [];
-        $count = 0;
-        $to = isset($time_sittings[0]) ? $time_sittings[0] : 0; 
-        $from = isset($time_sittings[0]) ? $time_sittings[0] : 0;
-        foreach ($time_sittings as $item) {
-            $items[$item->branch_id][] = $item;
-        }
-        foreach ($items as $item) {
-            if(count($item) > $count || (count($item) == $count && $item[count($item) - 1]->from > $to->from) ){
-                $count = count($item);
-                $to = $item[$count - 1];
-            } 
-            if($from->from > $item[0]->from){
-                $from = $item[0];
-            }
-        }
-        if ($time_sittings->count() > 0) {
-            $from = $from->from;
-            $end = ($request->to ?? date("Y-m-d")) . ' ' . $to->from;
-            $hours = $to->hours;
-            $minutes = $to->minutes;
-            $from = ($request->from ?? "1999-05-05") . ' ' . $from;
-            $start = Carbon::parse($from);
-            $end = Carbon::parse($end);
-            $end = Carbon::parse($end)->addHours($hours)->addMinutes($minutes);
-            if ($start >= $end) {
-                $end = $end->addDay();
-            }
-            if($start >= now()){
-                $start = $start->subDay();
-            } 
-        } else {
-            $start = Carbon::parse(date('Y-m-d') . ' 00:00:00');
-            $end = Carbon::parse(date('Y-m-d') . ' 23:59:59');
-        }  
         $orders = Order::
-        where("is_void", 0)  
-        ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"])
-        // ->whereBetween("created_at", [$start, $end]) 
+        where("is_void", 0)
+        ->whereIn("order_status", ReportDateRangeService::VALID_ORDER_STATUSES)
         ->where(function($query) {
             $query->where('status', 1)
             ->orWhereNull('status');
         })
         ->where('order_active', 1);
         if($request->from || $request->to){
-            $orders = $orders 
+            [$start, $end] = app(ReportDateRangeService::class)->resolveDateRange($request->from, $request->to);
+            $orders = $orders
             ->whereBetween("created_at", [$start, $end]);
         }
         if($request->branch_id){
@@ -2633,17 +2047,12 @@ class ReportController extends Controller
                 "sub_category_ids" => $element->sub_categories ? $element->sub_categories->pluck('id')->toArray() : [],
             ];
         });
-        $products = collect($products);
+        $products = (!$request->sort || $request->sort == "desc")
+            ? collect($products)->sortByDesc("price")
+            : collect($products)->sortBy("price");
         $data = [];
         foreach ($categories as $key => $item) {
-            if(!$request->sort || $request->sort == "desc"){
-                $products_item = $products
-                ->sortByDesc("price");
-            }
-            else{ 
-                $products_item = $products
-                ->sortBy("price");
-            }
+            $products_item = $products;
             $subCategoryIds = data_get($item, 'sub_category_ids', []);
             if($request->products){
                 $products_item = $products_item->filter(function ($product) use ($item, $subCategoryIds, $request) {
@@ -2684,412 +2093,274 @@ class ReportController extends Controller
         $validator = Validator::make($request->all(), [
             'branch_id' => ['exists:branches,id'],
             'cashier_id' => ['exists:cashiers,id'],
-            'from' => ['date'], 
+            'cashier_man_id' => ['exists:cashier_men,id'],
+            'from' => ['date'],
             'to' => ['date'],
-            'financial_id' => ['exists:cashiers,id'],
+            'financial_id' => ['exists:finantiol_acountings,id'],
         ]);
-        if ($validator->fails()) { // if Validate Make Error Return Message Error
+        if ($validator->fails()) {
             return response()->json([
                 'errors' => $validator->errors(),
-            ],400);
+            ], 400);
         }
 
-        $orders = Order::
-        with(['user', 'address.zone.city', 'admin:id,name,email,phone,image', 
-        'branch', 'delivery', "financial_accountigs"]);
-        if($request->branch_id){
-            $orders = $orders
-            ->where("branch_id", $request->branch_id);
+        $orders = Order::with([
+            'user',
+            'address.zone.city',
+            'admin:id,name,email,phone,image',
+            'branch',
+            'delivery',
+            'financial_accountigs',
+        ])->orderByDesc('created_at');
+
+        if ($request->branch_id) {
+            $orders = $orders->where('branch_id', $request->branch_id);
         }
-        if($request->cashier_id){
-            $orders = $orders
-            ->where("cashier_id", $request->cashier_id);
+        if ($request->cashier_id) {
+            $orders = $orders->where('cashier_id', $request->cashier_id);
         }
-        if($request->financial_id){
-            $orders = $orders
-            ->whereHas("financial_accountigs", function($query) use($request){
-                $query->where("finantiol_acountings.id", $request->financial_id);
-            }); 
+        if ($request->cashier_man_id) {
+            $orders = $orders->where('cashier_man_id', $request->cashier_man_id);
         }
-        
-        if($request->from || $request->to){
-            
-            $time_sittings = TimeSittings::
-            get();
- 
-            $items = [];
-            $count = 0;
-            $to = isset($time_sittings[0]) ? $time_sittings[0] : 0; 
-            $from = isset($time_sittings[0]) ? $time_sittings[0] : 0;
-            foreach ($time_sittings as $item) {
-                $items[$item->branch_id][] = $item;
-            }
-            foreach ($items as $item) {
-                if(count($item) > $count || (count($item) == $count && $item[count($item) - 1]->from > $to->from) ){
-                    $count = count($item);
-                    $to = $item[$count - 1];
-                } 
-                if($from->from > $item[0]->from){
-                    $from = $item[0];
-                }
-            }
-            if ($time_sittings->count() > 0) {
-                $from = $from->from;
-                $end = $request->to ?? date("Y-m-d") . ' ' . $to->from;
-                $hours = $to->hours;
-                $minutes = $to->minutes;
-                $from = ($request->from ?? "1999-05-05") . ' ' . $from;
-                $start = Carbon::parse($from);
-                $end = Carbon::parse($end);
-                $end = Carbon::parse($end)->addHours($hours)->addMinutes($minutes);
-                if ($start >= $end) {
-                    $end = $end->addDay();
-                }
-                if($start >= now()){
-                    $start = $start->subDay();
-                } 
-            } else {
-                $start = Carbon::parse(date('Y-m-d') . ' 00:00:00');
-                $end = Carbon::parse(date('Y-m-d') . ' 23:59:59');
-            } 
-            $orders = $orders 
-            ->whereBetween("created_at", [$start, $end]);
+        if ($request->financial_id) {
+            $orders = $orders->whereHas('financial_accountigs', function ($query) use ($request) {
+                $query->where('finantiol_acountings.id', $request->financial_id);
+            });
         }
+
+        if ($request->from || $request->to) {
+            [$start, $end] = app(ReportDateRangeService::class)->resolveDateRange($request->from, $request->to);
+            $orders = $orders->whereBetween('created_at', [$start, $end]);
+        }
+
         $orders = $orders->get();
-        $locale = $request->locale ?? "en";
+        $locale = $request->locale ?? 'en';
         $invoices = $this->invoice_format($orders, $locale);
-
-        $logo_link = CompanyInfo::
-        first()?->logo_link;
+        $logo_link = CompanyInfo::first()?->logo_link;
 
         return response()->json([
             'invoices' => $invoices,
             'logo_link' => $logo_link,
-        ]); 
+        ]);
     }
 
     public function dine_in_report(Request $request){
         $validator = Validator::make($request->all(), [
             'branch_id' => ['exists:branches,id'],
-            'from' => ['date'], 
+            'from' => ['date'],
             'to' => ['date'],
             'table_id' => ['exists:cafe_tables,id'],
             'hall_id' => ['exists:cafe_locations,id'],
             'captain_id' => ['exists:captain_orders,id'],
             'financial_id' => ['exists:finantiol_acountings,id'],
         ]);
-        if ($validator->fails()) { // if Validate Make Error Return Message Error
+        if ($validator->fails()) {
             return response()->json([
                 'errors' => $validator->errors(),
-            ],400);
+            ], 400);
         }
 
-        $orders = Order::
-        where("order_type", "dine_in")
-        ->where("is_void", 0) ;
-        
-        if($request->from || $request->to){
-            
-            $time_sittings = TimeSittings::
-            get();
- 
-            $items = [];
-            $count = 0;
-            $to = isset($time_sittings[0]) ? $time_sittings[0] : 0; 
-            $from = isset($time_sittings[0]) ? $time_sittings[0] : 0;
-            foreach ($time_sittings as $item) {
-                $items[$item->branch_id][] = $item;
-            }
-            foreach ($items as $item) {
-                if(count($item) > $count || (count($item) == $count && $item[count($item) - 1]->from > $to->from) ){
-                    $count = count($item);
-                    $to = $item[$count - 1];
-                } 
-                if($from->from > $item[0]->from){
-                    $from = $item[0];
-                }
-            }
-            if ($time_sittings->count() > 0) {
-                $from = $from->from;
-                $end = $request->to ?? date("Y-m-d") . ' ' . $to->from;
-                $hours = $to->hours;
-                $minutes = $to->minutes;
-                $from = ($request->from ?? "1999-05-05") . ' ' . $from;
-                $start = Carbon::parse($from);
-                $end = Carbon::parse($end);
-                $end = Carbon::parse($end)->addHours($hours)->addMinutes($minutes);
-                if ($start >= $end) {
-                    $end = $end->addDay();
-                }
-                if($start >= now()){
-                    $start = $start->subDay();
-                } 
-            } else {
-                $start = Carbon::parse(date('Y-m-d') . ' 00:00:00');
-                $end = Carbon::parse(date('Y-m-d') . ' 23:59:59');
-            } 
-            $orders = $orders 
-            ->whereBetween("orders.created_at", [$start, $end]);
+        $orders = Order::where('orders.order_type', 'dine_in')
+            ->where('orders.is_void', 0)
+            ->whereIn('orders.order_status', ReportDateRangeService::VALID_ORDER_STATUSES);
+
+        if ($request->from || $request->to) {
+            [$start, $end] = app(ReportDateRangeService::class)->resolveDateRange($request->from, $request->to);
+            $orders = $orders->whereBetween('orders.created_at', [$start, $end]);
         }
-        if($request->branch_id){
-            $orders = $orders->where("orders.branch_id", $request->branch_id);
+        if ($request->branch_id) {
+            $orders = $orders->where('orders.branch_id', $request->branch_id);
         }
-        if($request->table_id){
-            $orders = $orders->where("orders.table_id", $request->table_id);
+        if ($request->table_id) {
+            $orders = $orders->where('orders.table_id', $request->table_id);
         }
-        if($request->captain_id){
-            $orders = $orders->where("orders.captain_id", $request->captain_id);
+        if ($request->captain_id) {
+            $orders = $orders->where('orders.captain_id', $request->captain_id);
         }
-        if($request->hall_id){
-            $orders = $orders->whereHas("table", function($query) use($request){
-                $query->where("location_id", $request->hall_id);
+        if ($request->hall_id) {
+            $orders = $orders->whereHas('table', function ($query) use ($request) {
+                $query->where('location_id', $request->hall_id);
             });
         }
-        if($request->financial_id){ 
-            $captain_orders = (clone $orders)
-            ->selectRaw("
-                count(*) AS order_count, 
-                orders.captain_id,
-                SUM(CASE WHEN order_financials.financial_id = ? THEN order_financials.amount ELSE 0 END) AS sum_order
-            ", [$request->financial_id])
-            ->leftJoin('order_financials', 'orders.id', '=', 'order_financials.order_id')
-            ->with("captain:id,name")
-            ->groupBy("orders.captain_id")
-            ->get();
+        if ($request->financial_id) {
+            $filteredOrders = (clone $orders)->whereHas('financial_accountigs', function ($query) use ($request) {
+                $query->where('finantiol_acountings.id', $request->financial_id);
+            });
 
-        $table_orders = (clone $orders)
-            ->selectRaw("
-                count(*) AS order_count, 
-                orders.table_id,
-                SUM(CASE WHEN order_financials.financial_id = ? THEN order_financials.amount ELSE 0 END) AS sum_order
-            ", [$request->financial_id])
-            ->leftJoin('order_financials', 'orders.id', '=', 'order_financials.order_id')
-            ->with("table:id,table_number")
-            ->groupBy("orders.table_id")
-            ->get();
+            $captain_orders = (clone $filteredOrders)
+                ->selectRaw('
+                    COUNT(DISTINCT orders.id) AS order_count,
+                    orders.captain_id,
+                    SUM(order_financials.amount) AS sum_order
+                ')
+                ->join('order_financials', function ($join) use ($request) {
+                    $join->on('orders.id', '=', 'order_financials.order_id')
+                        ->where('order_financials.financial_id', $request->financial_id);
+                })
+                ->with('captain:id,name')
+                ->groupBy('orders.captain_id')
+                ->get();
 
-        $hall_orders = (clone $orders)
-            ->leftJoin('cafe_tables', 'orders.table_id', '=', 'cafe_tables.id')
-            ->leftJoin('cafe_locations', 'cafe_tables.location_id', '=', 'cafe_locations.id')
-            ->leftJoin('order_financials', 'orders.id', '=', 'order_financials.order_id')
-            ->selectRaw("
-                COUNT(orders.id) AS order_count, 
-                cafe_locations.id AS location_id,
-                cafe_locations.name AS location_name,
-                SUM(CASE WHEN order_financials.financial_id = ? THEN order_financials.amount ELSE 0 END) AS sum_order
-            ", [$request->financial_id])
-            ->groupBy('cafe_locations.id', 'cafe_locations.name')
-            ->get();
-        }
-        else{ 
+            $table_orders = (clone $filteredOrders)
+                ->selectRaw('
+                    COUNT(DISTINCT orders.id) AS order_count,
+                    orders.table_id,
+                    SUM(order_financials.amount) AS sum_order
+                ')
+                ->join('order_financials', function ($join) use ($request) {
+                    $join->on('orders.id', '=', 'order_financials.order_id')
+                        ->where('order_financials.financial_id', $request->financial_id);
+                })
+                ->with('table:id,table_number')
+                ->groupBy('orders.table_id')
+                ->get();
+
+            $hall_orders = (clone $filteredOrders)
+                ->leftJoin('cafe_tables', 'orders.table_id', '=', 'cafe_tables.id')
+                ->leftJoin('cafe_locations', 'cafe_tables.location_id', '=', 'cafe_locations.id')
+                ->join('order_financials', function ($join) use ($request) {
+                    $join->on('orders.id', '=', 'order_financials.order_id')
+                        ->where('order_financials.financial_id', $request->financial_id);
+                })
+                ->selectRaw('
+                    COUNT(DISTINCT orders.id) AS order_count,
+                    cafe_locations.id AS location_id,
+                    cafe_locations.name AS location_name,
+                    SUM(order_financials.amount) AS sum_order
+                ')
+                ->groupBy('cafe_locations.id', 'cafe_locations.name')
+                ->get();
+        } else {
             $captain_orders = (clone $orders)
-            ->selectRaw("count(*) AS order_count, sum(amount) AS sum_order, orders.captain_id")
-            ->with("captain:id,name")
-            ->groupBy("orders.captain_id")
-            ->get();
+                ->selectRaw('count(*) AS order_count, sum(amount) AS sum_order, orders.captain_id')
+                ->with('captain:id,name')
+                ->groupBy('orders.captain_id')
+                ->get();
             $table_orders = (clone $orders)
-            ->selectRaw("count(*) AS order_count, sum(amount) AS sum_order, orders.table_id")
-            ->with("table:id,table_number")
-            ->groupBy("orders.table_id")
-            ->get();
+                ->selectRaw('count(*) AS order_count, sum(amount) AS sum_order, orders.table_id')
+                ->with('table:id,table_number')
+                ->groupBy('orders.table_id')
+                ->get();
             $hall_orders = (clone $orders)
-            ->leftJoin('cafe_tables', 'orders.table_id', '=', 'cafe_tables.id')
-            ->leftJoin('cafe_locations', 'cafe_tables.location_id', '=', 'cafe_locations.id')
-            ->selectRaw('
-                COUNT(orders.id) AS order_count,
-                SUM(orders.amount) AS sum_order,
-                cafe_locations.id AS location_id,
-                cafe_locations.name AS location_name
-            ')
-            ->groupBy('cafe_locations.id', 'cafe_locations.name')
-            ->get();
+                ->leftJoin('cafe_tables', 'orders.table_id', '=', 'cafe_tables.id')
+                ->leftJoin('cafe_locations', 'cafe_tables.location_id', '=', 'cafe_locations.id')
+                ->selectRaw('
+                    COUNT(orders.id) AS order_count,
+                    SUM(orders.amount) AS sum_order,
+                    cafe_locations.id AS location_id,
+                    cafe_locations.name AS location_name
+                ')
+                ->groupBy('cafe_locations.id', 'cafe_locations.name')
+                ->get();
         }
 
         return response()->json([
-            "captain_orders" => $captain_orders,
-            "table_orders" => $table_orders,
-            "hall_orders" => $hall_orders,
+            'captain_orders' => $captain_orders,
+            'table_orders' => $table_orders,
+            'hall_orders' => $hall_orders,
         ]);
     }
 
-    public function group_module_report(Request $request){ 
+    public function group_module_report(Request $request){
         $validator = Validator::make($request->all(), [
             'branch_id' => ['exists:branches,id'],
-            'from' => ['date'], 
+            'from' => ['date'],
             'to' => ['date'],
             'financial_id' => ['exists:finantiol_acountings,id'],
         ]);
-        if ($validator->fails()) { // if Validate Make Error Return Message Error
+        if ($validator->fails()) {
             return response()->json([
                 'errors' => $validator->errors(),
-            ],400);
+            ], 400);
         }
-        $paid_module = Order::
-        selectRaw("SUM(order_financials.amount) as total_amount, finantiol_acountings.name, financial_id")
-        ->leftJoin("order_financials", "order_financials.order_id", "orders.id")
-        ->leftJoin("finantiol_acountings", "finantiol_acountings.id", "order_financials.financial_id")
-        ->where("is_void", 0) 
-        ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"]) 
-        ->whereNotNull("module_id")
-        ->groupBy("financial_id",
-        "finantiol_acountings.name");
-        $unpaid_module = Order::
-        where("is_void", 0) 
-        ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"]) 
-        ->whereNotNull("module_id") ;
-        $count_module = Order:: 
-        where("is_void", 0) 
-        ->whereIn("order_status", ['pending', "confirmed", "processing", "out_for_delivery", "delivered", "scheduled"]) 
-        ->whereNotNull("module_id");
-        
-        if($request->from || $request->to){
-            
-            $time_sittings = TimeSittings::
-            get();
- 
-            $items = [];
-            $count = 0;
-            $to = isset($time_sittings[0]) ? $time_sittings[0] : 0; 
-            $from = isset($time_sittings[0]) ? $time_sittings[0] : 0;
-            foreach ($time_sittings as $item) {
-                $items[$item->branch_id][] = $item;
-            }
-            foreach ($items as $item) {
-                if(count($item) > $count || (count($item) == $count && $item[count($item) - 1]->from > $to->from) ){
-                    $count = count($item);
-                    $to = $item[$count - 1];
-                } 
-                if($from->from > $item[0]->from){
-                    $from = $item[0];
-                }
-            }
-            if ($time_sittings->count() > 0) {
-                $from = $from->from;
-                $end = $request->to ?? date("Y-m-d") . ' ' . $to->from;
-                $hours = $to->hours;
-                $minutes = $to->minutes;
-                $from = ($request->from ?? "1999-05-05") . ' ' . $from;
-                $start = Carbon::parse($from);
-                $end = Carbon::parse($end);
-                $end = Carbon::parse($end)->addHours($hours)->addMinutes($minutes);
-                if ($start >= $end) {
-                    $end = $end->addDay();
-                }
-                if($start >= now()){
-                    $start = $start->subDay();
-                } 
-            } else {
-                $start = Carbon::parse(date('Y-m-d') . ' 00:00:00');
-                $end = Carbon::parse(date('Y-m-d') . ' 23:59:59');
-            } 
-            $paid_module = $paid_module 
-            ->whereBetween("orders.created_at", [$start, $end]);
-            $unpaid_module = $unpaid_module 
-            ->whereBetween("orders.created_at", [$start, $end]);
-            $count_module = $count_module 
-            ->whereBetween("orders.created_at", [$start, $end]);
+
+        $validStatuses = ReportDateRangeService::VALID_ORDER_STATUSES;
+        $paid_module = Order::selectRaw('SUM(order_financials.amount) as total_amount, finantiol_acountings.name, financial_id')
+            ->leftJoin('order_financials', 'order_financials.order_id', 'orders.id')
+            ->leftJoin('finantiol_acountings', 'finantiol_acountings.id', 'order_financials.financial_id')
+            ->where('orders.is_void', 0)
+            ->whereIn('orders.order_status', $validStatuses)
+            ->whereNotNull('orders.module_id')
+            ->groupBy('order_financials.financial_id', 'finantiol_acountings.name');
+        $unpaid_module = Order::where('is_void', 0)
+            ->whereIn('order_status', $validStatuses)
+            ->whereNotNull('module_id');
+        $count_module = Order::where('is_void', 0)
+            ->whereIn('order_status', $validStatuses)
+            ->whereNotNull('module_id');
+
+        if ($request->from || $request->to) {
+            [$start, $end] = app(ReportDateRangeService::class)->resolveDateRange($request->from, $request->to);
+            $paid_module = $paid_module->whereBetween('orders.created_at', [$start, $end]);
+            $unpaid_module = $unpaid_module->whereBetween('orders.created_at', [$start, $end]);
+            $count_module = $count_module->whereBetween('orders.created_at', [$start, $end]);
         }
-        if($request->branch_id){
-            $paid_module = $paid_module 
-            ->where("orders.branch_id", $request->branch_id);
-            $unpaid_module = $unpaid_module 
-            ->where("orders.branch_id", $request->branch_id);
-            $count_module = $count_module 
-            ->where("orders.branch_id", $request->branch_id);
+        if ($request->branch_id) {
+            $paid_module = $paid_module->where('orders.branch_id', $request->branch_id);
+            $unpaid_module = $unpaid_module->where('orders.branch_id', $request->branch_id);
+            $count_module = $count_module->where('orders.branch_id', $request->branch_id);
         }
-        if($request->financial_id){
-            $paid_module = $paid_module 
-            ->where("financial_id", $request->financial_id);
-            $unpaid_module = $unpaid_module  
-            ->whereHas("financials", function($query) use($request){
-                $query->where("finantiol_acountings.id", $request->financial_id);
+        if ($request->financial_id) {
+            $paid_module = $paid_module->where('order_financials.financial_id', $request->financial_id);
+            $unpaid_module = $unpaid_module->whereHas('financial_accountigs', function ($query) use ($request) {
+                $query->where('finantiol_acountings.id', $request->financial_id);
             });
-            $count_module = $count_module  
-            ->whereHas("financials", function($query) use($request){
-                $query->where("finantiol_acountings.id", $request->financial_id);
+            $count_module = $count_module->whereHas('financial_accountigs', function ($query) use ($request) {
+                $query->where('finantiol_acountings.id', $request->financial_id);
             });
         }
-        
-        $paid_module = $paid_module
-        ->get();
-        $unpaid_module = $unpaid_module
-        ->sum("due_module");
-        $count_module = $count_module
-        ->count();
 
         return response()->json([
-            "paid_module" => $paid_module,
-            "unpaid_module" => $unpaid_module,
-            "count_module" => $count_module,
+            'paid_module' => $paid_module->get(),
+            'unpaid_module' => $unpaid_module->sum('due_module'),
+            'count_module' => $count_module->count(),
         ]);
     }
 
-    public function hall_reports(Request $request){ 
+    public function hall_reports(Request $request){
         $validator = Validator::make($request->all(), [
             'branch_id' => ['exists:branches,id'],
-            'from' => ['date'], 
+            'from' => ['date'],
             'to' => ['date'],
             'cashier_man_id' => ['exists:cashier_men,id'],
         ]);
-        if ($validator->fails()) { // if Validate Make Error Return Message Error
+        if ($validator->fails()) {
             return response()->json([
                 'errors' => $validator->errors(),
-            ],400);
+            ], 400);
         }
-        
-        $time_sittings = TimeSittings::
-        get(); 
+
         $start = null;
         $end = null;
-        if($request->from || $request->to){
-            $items = [];
-            $count = 0;
-            $to = isset($time_sittings[0]) ? $time_sittings[0] : 0; 
-            $from = isset($time_sittings[0]) ? $time_sittings[0] : 0;
-            foreach ($time_sittings as $item) {
-                $items[$item->branch_id][] = $item;
-            }
-            foreach ($items as $item) {
-                if(count($item) > $count || (count($item) == $count && $item[count($item) - 1]->from > $to->from) ){
-                    $count = count($item);
-                    $to = $item[$count - 1];
-                } 
-                if($from->from > $item[0]->from){
-                    $from = $item[0];
-                }
-            }
-            if ($time_sittings->count() > 0) {
-                $from = $from->from;
-                $end = $request->to ?? date("Y-m-d") . ' ' . $to->from;
-                $hours = $to->hours;
-                $minutes = $to->minutes;
-                $from = ($request->from ?? "1999-05-05") . ' ' . $from;
-                $start = Carbon::parse($from);
-                $end = Carbon::parse($end);
-                $end = Carbon::parse($end)->addHours($hours)->addMinutes($minutes);
-                if ($start >= $end) {
-                    $end = $end->addDay();
-                }
-                if($start >= now()){
-                    $start = $start->subDay();
-                } 
-            } else {
-                $start = Carbon::parse(date('Y-m-d') . ' 00:00:00');
-                $end = Carbon::parse(date('Y-m-d') . ' 23:59:59');
-            } 
+        if ($request->from || $request->to) {
+            [$start, $end] = app(ReportDateRangeService::class)->resolveDateRange($request->from, $request->to);
         }
+
         $fromDate = $request->from ? $start : null;
         $toDate = $request->to ? $end : null;
         $cashierManId = $request->cashier_man_id;
         $branchId = $request->branch_id;
+        $validStatuses = ReportDateRangeService::VALID_ORDER_STATUSES;
 
         $query = DB::table('cafe_locations')
             ->leftJoin('cafe_tables', 'cafe_locations.id', '=', 'cafe_tables.location_id')
-            ->leftJoin('orders', 'cafe_tables.id', '=', 'orders.table_id')
+            ->leftJoin('orders', function ($join) use ($fromDate, $toDate, $cashierManId, $validStatuses) {
+                $join->on('cafe_tables.id', '=', 'orders.table_id')
+                    ->where('orders.is_void', 0)
+                    ->whereIn('orders.order_status', $validStatuses);
+                if ($fromDate) {
+                    $join->where('orders.created_at', '>=', $fromDate);
+                }
+                if ($toDate) {
+                    $join->where('orders.created_at', '<=', $toDate);
+                }
+                if ($cashierManId) {
+                    $join->where('orders.cashier_man_id', $cashierManId);
+                }
+            })
             ->leftJoin('order_financials', 'orders.id', '=', 'order_financials.order_id')
             ->leftJoin('finantiol_acountings', 'order_financials.financial_id', '=', 'finantiol_acountings.id')
             ->leftJoin('branches', 'cafe_locations.branch_id', '=', 'branches.id')
-            ->where("is_void", 0)
             ->select(
                 'cafe_locations.id as location_id',
                 'cafe_locations.name as location_name',
@@ -3100,21 +2371,8 @@ class ReportController extends Controller
                 DB::raw('COALESCE(SUM(order_financials.amount), 0) as total_amount')
             );
 
-        // الفلاتر
         if ($branchId) {
             $query->where('cafe_locations.branch_id', $branchId);
-        }
-
-        if ($fromDate) {
-            $query->where('orders.created_at', '>=', $fromDate);
-        }
-
-        if ($toDate) {
-            $query->where('orders.created_at', '<=', $toDate);
-        }
-
-        if ($cashierManId) {
-            $query->where('order_financials.cashier_man_id', $cashierManId);
         }
 
         $query->groupBy(
@@ -3123,29 +2381,27 @@ class ReportController extends Controller
             'cafe_locations.branch_id',
             'finantiol_acountings.id',
             'finantiol_acountings.name',
-            'branches.name',
+            'branches.name'
         );
 
         $results = $query->get();
 
-        // تنظيم النتائج
         $grouped = $results->groupBy('location_id')->map(function ($items) {
             $first = $items->first();
+
             return [
                 'location_id' => $first->location_id,
                 'location_name' => $first->location_name,
                 'branch_id' => $first->branch_id,
                 'branch_name' => $first->branch_name,
-                'financial_accounts' => $items->filter(function ($item) {
-                    return $item->financial_id !== null;
-                })->map(function ($item) {
-                    return [
+                'financial_accounts' => $items->filter(fn ($item) => $item->financial_id !== null)
+                    ->map(fn ($item) => [
                         'financial_id' => $item->financial_id,
                         'financial_name' => $item->financial_name,
                         'total_amount' => (float) $item->total_amount,
-                    ];
-                })->values(),
-                'total_all' => $items->sum('total_amount'),
+                    ])
+                    ->values(),
+                'total_all' => (float) $items->sum('total_amount'),
             ];
         })->values();
 
@@ -3153,211 +2409,124 @@ class ReportController extends Controller
             'success' => true,
             'data' => $grouped,
         ]);
-
-        // $validator = Validator::make($request->all(), [
-        //     'branch_id' => ['exists:branches,id'],
-        //     'from' => ['date'], 
-        //     'to' => ['date'],
-        //     'cashier_man_id' => ['exists:cashier_men,id'],
-        // ]);
-        // if ($validator->fails()) { // if Validate Make Error Return Message Error
-        //     return response()->json([
-        //         'errors' => $validator->errors(),
-        //     ],400);
-        // } 
-        // $time_sittings = TimeSittings::get();
-
-        // $items = [];
-        // $count = 0;
-        // $to = isset($time_sittings[0]) ? $time_sittings[0] : 0; 
-        // $from = isset($time_sittings[0]) ? $time_sittings[0] : 0;
-
-        // foreach ($time_sittings as $item) {
-        //     $items[$item->branch_id][] = $item;
-        // }
-
-        // foreach ($items as $item) {
-        //     if(count($item) > $count || (count($item) == $count && $item[count($item) - 1]->from > $to->from)){
-        //         $count = count($item);
-        //         $to = $item[$count - 1];
-        //     } 
-        //     if($from->from > $item[0]->from){
-        //         $from = $item[0];
-        //     }
-        // }
-
-        // if ($time_sittings->count() > 0) {
-        //     $from = $from->from;
-        //     $end = $request->to ?? date("Y-m-d") . ' ' . $to->from;
-        //     $hours = $to->hours;
-        //     $minutes = $to->minutes;
-        //     $from = ($request->from ?? "1999-05-05") . ' ' . $from;
-        //     $start = Carbon::parse($from);
-        //     $end = Carbon::parse($end);
-        //     $end = Carbon::parse($end)->addHours($hours)->addMinutes($minutes);
-            
-        //     if ($start >= $end) {
-        //         $end = $end->addDay();
-        //     }
-        //     if($start >= now()){
-        //         $start = $start->subDay();
-        //     } 
-        // } else {
-        //     $start = Carbon::parse(date('Y-m-d') . ' 00:00:00');
-        //     $end = Carbon::parse(date('Y-m-d') . ' 23:59:59');
-        // } 
-
-        // $orders = Order::whereNotNull("table_id")->where("is_void", 0)
-        // ->with("financial_amount.financials");
-
-        // if($request->from){
-        //     $orders = $orders->where("created_at", ">=", $start);
-        // }
-        // if($request->to){
-        //     $orders = $orders->where("created_at", "<=", $end);
-        // }
-        // if($request->cashier_man_id){
-        //     $orders = $orders->where("cashier_man_id", $request->cashier_man_id);
-        // }
-        // if($request->branch_id){
-        //     $orders = $orders->where("branch_id", $request->branch_id);
-        // }
-
-        // $orders = $orders->get();
-
-        // $location = CafeLocation::with("tables")
-        //     ->get()
-        //     ->map(function($item) use($orders){ 
-        //         $count = 0;
-        //         $order_items = [];
-                
-        //         $item->tables->each(function($element) use(&$count, $orders, &$order_items){
-        //             $elementOrders = $orders->where("table_id", $element->id);
-        //             $count += $elementOrders->count();
-        //             $order_items = array_merge($order_items, $elementOrders->all());
-        //         });
-                
-        //         $amount = collect($order_items)
-        //             ->pluck('financial_amount')
-        //             ->flatten(1)
-        //             ->groupBy("financial_id")
-        //             ->map(function($group) {
-        //                 return [
-        //                     "sum" => $group->sum("amount"),
-        //                     "financial" => $group->first()->financials->name
-        //                 ];
-        //             });
-                
-        //         return [
-        //             "name" => $item->name,
-        //             "order_count" => $count,
-        //             "order_sum" => $amount,
-        //         ];
-        //     });
-        // return response()->json([
-        //     "halls" => $location
-        // ]);
     }
 
     public function products_movement(Request $request){
         $validator = Validator::make($request->all(), [
-            'from' => ["required", 'date'], 
-            'to' => ["required", 'date'],
-            "product_id" => ["exists:products,id"],
-            "code" => ["exists:products,product_code"],
+            'from' => ['required', 'date'],
+            'to' => ['required', 'date'],
+            'product_id' => ['required_without:code', 'nullable', 'exists:products,id'],
+            'code' => ['required_without:product_id', 'nullable', 'exists:products,product_code'],
         ]);
-        if ($validator->fails()) { // if Validate Make Error Return Message Error
+        if ($validator->fails()) {
             return response()->json([
                 'errors' => $validator->errors(),
-            ],400);
+            ], 400);
         }
-         // 1. جلب المنتج بكفاءة
-$product = $request->product_id 
-    ? Product::find($request->product_id) 
-    : Product::where("product_code", $request->code)->first();
 
-if (!$product) {
-    return response()->json(["errors" => "Product not found"], 404);
-}
+        $product = $request->product_id
+            ? Product::find($request->product_id)
+            : Product::where('product_code', $request->code)->first();
 
-// 2. تجهيز النطاق الزمني
-$startDate = Carbon::parse($request->from)->startOfDay();
-$endDate = Carbon::parse($request->to)->endOfDay();
-$dates = CarbonPeriod::create($startDate, $endDate);
+        if (!$product) {
+            return response()->json(['errors' => 'Product not found'], 404);
+        }
 
-// 3. جلب المشتريات مجمعة ومفهرسة بالتاريخ (استعلام واحد)
-$purchases_items = Purchase::selectRaw("date, sum(quintity) as quintity, sum(total_coast) as total_coast")
-    ->where("product_id", $product->id)
-    ->whereBetween("date", [$startDate, $endDate])
-    ->groupBy("date")
-    ->get()
-    ->keyBy(fn($item) => Carbon::parse($item->date)->format('Y-m-d'));
+        $startDate = Carbon::parse($request->from)->startOfDay();
+        $endDate = Carbon::parse($request->to)->endOfDay();
+        $dates = CarbonPeriod::create($startDate, $endDate);
 
-// 4. جلب تفاصيل الطلبات مجمعة (استعلام واحد)
-// سنقوم بجلب الـ sum والـ first record في استعلامات منفصلة لكن خارج الـ loop
-$sales_summary = OrderDetail::where("product_id", $product->id)
-    ->whereBetween("created_at", [$startDate, $endDate])
-    ->whereNull(["deal_id", "option_id", "variation_id", "extra_id", "offer_id", "addon_id", "exclude_id"])
-    ->selectRaw("DATE(created_at) as date, sum(count) as total_count")
-    ->groupBy("date")
-    ->get()
-    ->keyBy('date');
+        // Fetch purchases via purchase_product_items (purchases.product_id was normalized into purchase_product_items)
+        $purchases_items = PurchaseProductItem::query()
+            ->join('purchases', 'purchases.id', '=', 'purchase_product_items.purchase_id')
+            ->selectRaw('
+                DATE(purchases.date) as purchase_date,
+                SUM(purchase_product_items.count) as quintity,
+                SUM(
+                    CASE
+                        WHEN purchases.quintity > 0
+                        THEN (purchase_product_items.count / purchases.quintity) * purchases.total_coast
+                        ELSE purchases.total_coast
+                    END
+                ) as total_coast
+            ')
+            ->where('purchase_product_items.product_id', $product->id)
+            ->whereBetween('purchases.date', [$startDate->toDateString(), $endDate->toDateString()])
+            ->groupBy(DB::raw('DATE(purchases.date)'))
+            ->get()
+            ->keyBy('purchase_date');
 
-// جلب أول سجل لكل يوم للحصول على السعر (للحفاظ على اللوجيك الخاص بك)
-$sales_prices = OrderDetail::with("order")
-    ->where("product_id", $product->id)
-    ->whereBetween("created_at", [$startDate, $endDate])
-    ->whereNull(["deal_id", "option_id", "variation_id", "extra_id", "offer_id", "addon_id", "exclude_id"])
-    ->get()
-    ->groupBy(fn($item) => $item->created_at->format('Y-m-d'));
+        $validStatuses = ReportDateRangeService::VALID_ORDER_STATUSES;
 
-$products = [];
+        $sales_details = OrderDetail::with('order:id,order_details,is_void,order_status')
+            ->where('product_id', $product->id)
+            ->whereBetween('created_at', [$startDate, $endDate])
+            ->whereNull(['deal_id', 'option_id', 'variation_id', 'extra_id', 'offer_id', 'addon_id', 'exclude_id'])
+            ->whereHas('order', function ($query) use ($validStatuses) {
+                $query->where('is_void', 0)
+                    ->whereIn('order_status', $validStatuses);
+            })
+            ->get()
+            ->groupBy(fn ($item) => $item->created_at->format('Y-m-d'));
 
-foreach ($dates as $date) {
-    $dateString = $date->format('Y-m-d');
-    
-    // حساب المبيعات من الـ Collection المحملة مسبقاً
-    $product_count = $sales_summary->get($dateString)->total_count ?? 0;
-    
-    // استخراج السعر (نفس اللوجيك الخاص بك لكن من الذاكرة)
-    $price = 0;
-    $first_order_detail = $sales_prices->get($dateString)?->first();
-    
-    if ($first_order_detail && $first_order_detail->order) {
-        $order_details_data = $first_order_detail->order->order_details_data;
-        foreach ($order_details_data as $element) {
-            // ملاحظة: قمت بتصحيح متغير $item ليكون $element بناءً على سياق الكود
-            if (isset($element['product'][0]['product']) && $element['product'][0]['product']['id'] == $product->id) {
-                $price = $element['product'][0]['product']['price'];
-                break;
+        $products = [];
+
+        foreach ($dates as $date) {
+            $dateString = $date->format('Y-m-d');
+            $dayDetails = $sales_details->get($dateString, collect());
+            $product_count = (int) $dayDetails->sum('count');
+            $day_total = 0.0;
+            $unit_price = 0.0;
+
+            foreach ($dayDetails as $detail) {
+                $detailPrice = 0.0;
+                $orderDetailsData = $detail->order?->order_details_data;
+                if (is_array($orderDetailsData)) {
+                    foreach ($orderDetailsData as $element) {
+                        if (
+                            is_array($element)
+                            && isset($element['product'][0]['product']['id'])
+                            && (int) $element['product'][0]['product']['id'] === (int) $product->id
+                        ) {
+                            $prodData = $element['product'][0]['product'];
+                            $detailPrice = (float) ($prodData['final_price'] ?? $prodData['price_after_discount'] ?? $prodData['price'] ?? 0);
+                            break;
+                        }
+                    }
+                }
+                if ($detailPrice === 0.0) {
+                    $detailPrice = (float) ($product->price ?? 0);
+                }
+                if ($unit_price === 0.0 && $detailPrice > 0) {
+                    $unit_price = $detailPrice;
+                }
+                $day_total += $detailPrice * (int) ($detail->count ?? 0);
             }
+
+            if ($product_count > 0 && $day_total > 0) {
+                $unit_price = round($day_total / $product_count, 2);
+            }
+
+            $purchase_item = $purchases_items->get($dateString);
+            $purchaseQty = $purchase_item ? (float) $purchase_item->quintity : 0.0;
+            $purchaseCost = $purchase_item ? (float) $purchase_item->total_coast : 0.0;
+
+            $products[] = [
+                'sales' => [
+                    'count' => $product_count,
+                    'date' => $dateString,
+                    'price' => $unit_price,
+                    'total' => round($day_total, 2),
+                ],
+                'purchases' => [
+                    'date' => $dateString,
+                    'quintity' => $purchaseQty,
+                    'coast' => $purchaseQty > 0 ? round($purchaseCost / $purchaseQty, 2) : 0,
+                    'total_coast' => round($purchaseCost, 2),
+                ],
+            ];
         }
-    }
 
-    // جلب بيانات المشتريات من الـ Collection
-    $purchase_item = $purchases_items->get($dateString);
-
-    $products[] = [
-        "sales" => [
-            "count" => (int)$product_count,
-            "date" => $dateString,
-            "price" => $price,
-            "total" => $product_count * $price
-        ],
-        "purchases" => $purchase_item ? [
-            "date" => $dateString,
-            "quintity" => $purchase_item->quintity,
-            "coast" => $purchase_item->quintity > 0 ? $purchase_item->total_coast / $purchase_item->quintity : 0,
-            "total_coast" => $purchase_item->total_coast,
-        ] : [
-            "date" => $dateString,
-            "quintity" => 0,
-            "coast" => 0,
-            "total_coast" => 0,
-        ]
-    ];
-}
-
-return response()->json(["products" => $products]);
+        return response()->json(['products' => $products]);
     }
 }

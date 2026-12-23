@@ -48,6 +48,7 @@ use App\Models\PaymentMethodAuto;
 use App\Models\Category;
 use App\Models\Setting;
 use App\Models\BranchOff;
+use App\Services\ShiftService;
 use App\Models\Branch;
 use App\Models\CafeLocation;
 use App\Models\CafeTable;
@@ -460,11 +461,17 @@ class CashierMakeOrderController extends Controller
                 'service_fees' => $service_amount, 
             ]);
         }
+        $activeShift = app(ShiftService::class)->resolveActiveShiftNumber($request->user());
+        if (!$activeShift) {
+            return response()->json([
+                'errors' => 'You must open a shift first',
+            ], 400);
+        }
         $request->merge([
             'branch_id' => $request->user()->branch_id, 
             'order_type' => 'delivery',
             'cashier_man_id' =>$request->user()->id,
-            'shift' => $request->user()->shift_number,
+            'shift' => $activeShift,
             'pos' => 1,
             'cash_with_delivery' => $request->cash_with_delivery ?? false,
             "delivery_fees" => $delivery_fees,
@@ -771,11 +778,17 @@ class CashierMakeOrderController extends Controller
                 'service_fees' => $service_amount, 
             ]);
         }
+        $activeShift = app(ShiftService::class)->resolveActiveShiftNumber($request->user());
+        if (!$activeShift) {
+            return response()->json([
+                'errors' => 'You must open a shift first',
+            ], 400);
+        }
         $request->merge([  
             'branch_id' => $request->user()->branch_id,
             'order_type' => 'take_away',
             'cashier_man_id' =>$request->user()->id,
-            'shift' => $request->user()->shift_number,
+            'shift' => $activeShift,
             'pos' => 1,
             'status' => 1,
             'take_away_status' => 'preparing',
@@ -985,12 +998,18 @@ class CashierMakeOrderController extends Controller
                 "errors" => "You do not have this premission"
             ], 400);
         }
+        $activeShift = app(ShiftService::class)->resolveActiveShiftNumber($request->user());
+        if (!$activeShift) {
+            return response()->json([
+                'errors' => 'You must open a shift first',
+            ], 400);
+        }
         $request->merge([
             'branch_id' => $request->user()->branch_id,
             'user_id' => 'empty',
             'order_type' => 'dine_in',
             'cashier_man_id' =>$request->user()->id,
-            'shift' => $request->user()->shift_number,
+            'shift' => $activeShift,
         ]);
         DB::beginTransaction();
         try {
@@ -1073,12 +1092,18 @@ class CashierMakeOrderController extends Controller
                 "errors" => "You do not have this premission"
             ], 400);
         }
+        $activeShift = app(ShiftService::class)->resolveActiveShiftNumber($request->user());
+        if (!$activeShift) {
+            return response()->json([
+                'errors' => 'You must open a shift first',
+            ], 400);
+        }
         $request->merge([
             'branch_id' => $request->user()->branch_id,
             'user_id' => 'empty',
             'order_type' => 'dine_in',
             'cashier_man_id' =>$request->user()->id,
-            'shift' => $request->user()->shift_number,
+            'shift' => $activeShift,
         ]);
         DB::beginTransaction();
         try {
@@ -1417,11 +1442,17 @@ class CashierMakeOrderController extends Controller
                 'service_fees' => $service_amount, 
             ]);
         }
+        $activeShift = app(ShiftService::class)->resolveActiveShiftNumber($request->user());
+        if (!$activeShift) {
+            return response()->json([
+                'errors' => 'You must open a shift first',
+            ], 400);
+        }
         $request->merge([  
             'branch_id' => $request->user()->branch_id,
             'order_type' => 'dine_in',
             'cashier_man_id' =>$request->user()->id,
-            'shift' => $request->user()->shift_number,
+            'shift' => $activeShift,
             'pos' => 1,
             'status' => 1,
         ]); 
@@ -1676,11 +1707,17 @@ class CashierMakeOrderController extends Controller
                 "errors" => "order is repeated"
             ], 400);
         }
+        $activeShift = app(ShiftService::class)->resolveActiveShiftNumber($request->user());
+        if (!$activeShift) {
+            return response()->json([
+                'errors' => 'You must open a shift first',
+            ], 400);
+        }
         $request->merge([
             'branch_id' => $request->user()->branch_id, 
             'order_type' => 'dine_in',
             'cashier_man_id' =>$request->user()->id,
-            'shift' => $request->user()->shift_number,
+            'shift' => $activeShift,
             'pos' => 1, 
         ]);
         $errors = $this->finantion_validation($request);
@@ -2597,11 +2634,17 @@ class CashierMakeOrderController extends Controller
                 'service_fees' => $service_amount, 
             ]);
         }
+        $activeShift = app(ShiftService::class)->resolveActiveShiftNumber($request->user());
+        if (!$activeShift) {
+            return response()->json([
+                'errors' => 'You must open a shift first',
+            ], 400);
+        }
         $request->merge([  
             'branch_id' => $request->user()->branch_id,
             'order_type' => 'take_away',
             'cashier_man_id' =>$request->user()->id,
-            'shift' => $request->user()->shift_number,
+            'shift' => $activeShift,
             'pos' => 1,
             'status' => 1,
             'take_away_status' => 'preparing',
@@ -2693,12 +2736,18 @@ class CashierMakeOrderController extends Controller
                 "errors" => "You do not have this premission"
             ], 400);
         }
+        $activeShift = app(ShiftService::class)->resolveActiveShiftNumber($request->user());
+        if (!$activeShift) {
+            return response()->json([
+                'errors' => 'You must open a shift first',
+            ], 400);
+        }
         $request->merge([
             'branch_id' => $request->user()->branch_id,
             'user_id' => 'empty',
             'order_type' => 'dine_in',
             'cashier_man_id' =>$request->user()->id,
-            'shift' => $request->user()->shift_number,
+            'shift' => $activeShift,
         ]);
         $order = $this->make_order_multi_cart($request);
         if (isset($order['errors']) && !empty($order['errors'])) {
